@@ -1,0 +1,48 @@
+{
+  "name": "hns-login",
+  "version": "0.1.0",
+  "description": "Login with Handshake for Node sites: verify passkey sign-ins against Handshake names' DNS records (protocol versions 0 and 1)",
+  "keywords": [
+    "handshake",
+    "hns",
+    "login",
+    "passkey",
+    "webauthn",
+    "dane",
+    "dnssec",
+    "authentication"
+  ],
+  "homepage": "https://github.com/galetaire/clau/tree/main/packages/hns-login",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/galetaire/clau.git",
+    "directory": "packages/hns-login"
+  },
+  "bugs": "https://github.com/galetaire/clau/issues",
+  "author": "galetaire",
+  "license": "MIT",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "lib/auth.js",
+    "lib/dns.js",
+    "LICENSE"
+  ],
+  "scripts": {
+    "sync": "node scripts/sync-lib.js",
+    "pretest": "node scripts/sync-lib.js",
+    "test": "node --test \"test/*.test.js\"",
+    "prepack": "node scripts/sync-lib.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -83,6 +83,9 @@ resolver it asks. There's nothing to back up.
 
 ### Verifying sign-ins in your own apps
 
+Install [`hns-login`](packages/hns-login) from npm: `createLogin({origin,
+resolver})` gives a site `start(name)` and `finish(fragment, state)`. It is
+Clau's own verifier, packaged. Underneath,
 `docker/web/lib/auth.js` (Node, no dependencies) has what a site needs:
 `newRequest({name, callbackUrl, lookupTxt})` finds the name's ID manager and
 makes a version 1 request; `verifyResponse(fragment, {challenge, origin, name,
