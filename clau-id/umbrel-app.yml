@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.2.1"
+version: "0.2.2"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -32,14 +32,15 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  Fixes the Copy buttons in Clau's setup page, which didn't copy anything
-  because the page is served over plain HTTP.
+  The setup page lists each published passkey, flags broken records, and
+  shows how to remove a passkey at your DNS host. It also warns when the
+  resolver doesn't validate your records with DNSSEC, and a test sign-in now
+  shows which passkey the device used.
 
 
-  From 0.2.0, Login with Handshake version 1: sites that ask for it get a
-  signature tied to their own origin and the time, so it can't be replayed at
-  another site, and every passkey you publish works. Same records and passkeys
-  as before; version 0 sites keep working, with a warning on the sign-in page.
+  From 0.2.0 and 0.2.1: Login with Handshake version 1 (signatures tied to the
+  site that asked, every passkey works), and working Copy buttons in the setup
+  page.
 dependencies: []
 path: ""
 defaultUsername: ""

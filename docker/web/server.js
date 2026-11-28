@@ -144,8 +144,12 @@ async function checkName(body) {
   };
   const [manager, device] = await Promise.all([look(`_idmanager.${name}`), look(owner)]);
   const managerRecords = (manager.values || []).map(auth.parseRecord).filter(r => r.v === '0');
+  const passkeys = (device.values || []).filter(v => auth.parseRecord(v).v === '0').map(auth.inspectAuthRecord);
+  // Answers with records the resolver didn't validate: sites that check DNSSEC refuse them
+  const unvalidated = [manager, device].some(answer => answer.values && answer.values.length && answer.authenticated !== true);
   return {
     name,
+    dnssec: unvalidated ? 'unvalidated' : 'ok',
     idManager: {
       owner: `_idmanager.${name}`, relativeOwner: '_idmanager', value: wanted, ...manager,
       status: manager.error ? 'error'
@@ -154,7 +158,8 @@ async function checkName(body) {
     },
     devices: {
       owner, relativeOwner: owner.slice(0, -(name.length + 1)), ...device,
-      count: (device.values || []).filter(v => auth.parseRecord(v).v === '0').length,
+      count: passkeys.length,
+      passkeys,
     },
   };
 }

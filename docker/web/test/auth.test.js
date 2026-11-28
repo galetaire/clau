@@ -43,9 +43,9 @@ test('records and prefix match handshake-login', () => {
 });
 
 test('a genuine sign-in verifies', async () => {
-  const {sign, lookupTxt} = setup();
+  const {sign, lookupTxt, record} = setup();
   const challenge = crypto.randomBytes(24).toString('hex');
-  assert.deepEqual(await auth.verifyResponse(sign({challenge}), {challenge, lookupTxt, allowV0: true}), {ok: true, version: 0, name: NAME, userVerified: true, dnssec: false});
+  assert.deepEqual(await auth.verifyResponse(sign({challenge}), {challenge, lookupTxt, allowV0: true}), {ok: true, version: 0, name: NAME, keyId: record.split('keyId=')[1].split(';')[0], userVerified: true, dnssec: false});
 });
 
 test('forgeries and replays are refused', async () => {
@@ -67,4 +67,14 @@ test('forgeries and replays are refused', async () => {
   delete zone[`_idmanager.${NAME}`];
   assert.match(await reason(sign({challenge})), /_idmanager/);
   assert.match(await reason('not base64 json'), /readable/);
+});
+
+test('published records are inspected for the setup page', () => {
+  const {record} = setup();
+  const ok = auth.inspectAuthRecord(record);
+  assert.equal(ok.status, 'ok');
+  assert.equal(ok.keyId, record.split('keyId=')[1].split(';')[0]);
+  assert.equal(auth.inspectAuthRecord(record.replace(/fingerprint=[0-9a-f]{4}/, 'fingerprint=0000')).status, 'inconsistent');
+  assert.equal(auth.inspectAuthRecord(record.replace(/pubKey=.*/, 'pubKey=AAAA')).status, 'unreadable');
+  assert.equal(auth.inspectAuthRecord('v=0;fingerprint=ab').status, 'incomplete');
 });

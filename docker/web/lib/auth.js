@@ -54,6 +54,20 @@ function authRecord({fingerprint, keyId, pubKey}) {
   return `v=0;fingerprint=${fingerprint};keyId=${keyId.replace(/=+$/, '')};pubKey=${pubKey.replace(/=+$/, '')}`;
 }
 
+// A published _auth value, for showing it: its credential ID, fingerprint, and
+// whether its key is readable and matches its fingerprint.
+function inspectAuthRecord(value) {
+  const r = parseRecord(value);
+  const passkey = {value: String(value), keyId: r.keyId || '', fingerprint: r.fingerprint || ''};
+  if (!r.keyId || !r.pubKey || !r.fingerprint) return {...passkey, status: 'incomplete'};
+  try {
+    const pem = pemFromSpki(Buffer.from(r.pubKey, 'base64'));
+    return {...passkey, status: sha256hex(pem) === r.fingerprint ? 'ok' : 'inconsistent'};
+  } catch (e) {
+    return {...passkey, status: 'unreadable'};
+  }
+}
+
 // ---------- version 1 ----------
 
 const V1_TAG = 'hns-login/1';
@@ -253,9 +267,10 @@ async function verifyV0(text, {challenge, lookup}) {
   }
   const {owner, records} = await authRecords(res.domain, manager.rpId, lookup);
   if (!records.length) return {ok: false, reason: `no _auth record at ${owner}`};
-  if (!records.some(r => r.fingerprint === sha256hex(pem))) return {ok: false, reason: 'the key is not in the name\'s _auth records'};
+  const record = records.find(r => r.fingerprint === sha256hex(pem));
+  if (!record) return {ok: false, reason: 'the key is not in the name\'s _auth records'};
   if (!checkSignature(pem, res.authenticatorData, res.clientDataJSON, res.signed)) return {ok: false, reason: 'the signature is not valid'};
-  return {ok: true, version: 0, name: res.domain, userVerified: !!(res.authenticatorData[32] & 0x04)};
+  return {ok: true, version: 0, name: res.domain, keyId: (record.keyId || '').replace(/=+$/, ''), userVerified: !!(res.authenticatorData[32] & 0x04)};
 }
 
 // ---------- entry point ----------
@@ -296,5 +311,5 @@ async function verifyResponse(fragment, {challenge, origin, name, lookupTxt, all
 module.exports = {
   sha256hex, prefix, authOwner, parseRecord, pemFromSpki, spkiFromPem,
   idManagerRecord, authRecord, parseResponse, verifyResponse,
-  V1_TAG, CHALLENGE_RE, v1Binding, v1Challenge, requestUrl, newRequest,
+  inspectAuthRecord, V1_TAG, CHALLENGE_RE, v1Binding, v1Challenge, requestUrl, newRequest,
 };

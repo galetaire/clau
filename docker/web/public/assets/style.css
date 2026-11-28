@@ -78,3 +78,7 @@ button.copy { padding: 3px 10px; font-size: .8rem; }
   background: var(--text); color: var(--bg); padding: 10px 16px; border-radius: 8px; pointer-events: none; max-width: 90vw; }
 #toast.show { opacity: 1; transform: translateX(-50%); }
 #toast.error { background: var(--fail); color: #fff; }
+
+/* Removing a passkey: closed by default under each passkey */
+details.remove > summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
+details.remove[open] { display: grid; gap: 8px; }

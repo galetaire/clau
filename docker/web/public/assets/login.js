@@ -270,6 +270,8 @@ async function showCheck() {
       render(`<h1>It works</h1><p class="ok">Signed in as <strong>${esc(result.name)}</strong> with version
         ${result.version} of Login with Handshake. Clau checked the signature, the passkey’s site and the record in
         ${esc(result.name)}’s zone, as a strict site would${result.version === 1 ? ', and that the signature was made for this site' : ''}.</p>
+        ${result.keyId ? `<p class="muted">This device signed with passkey <code>${esc(result.keyId.length > 14
+          ? `${result.keyId.slice(0, 8)}…${result.keyId.slice(-4)}` : result.keyId)}</code>, as listed in Clau’s setup page.</p>` : ''}
         ${result.dnssec ? '' : `<p class="warn">The resolver didn’t mark the answers as DNSSEC-validated. Sites that
           check this will refuse the sign-in: make sure Clau asks a validating resolver such as Dit, and that
           ${esc(result.name)}’s zone is signed.</p>`}`);

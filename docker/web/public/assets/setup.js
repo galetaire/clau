@@ -20,6 +20,33 @@ function statusPill(status, text) {
   return `<span class="pill ${status}">${esc(text)}</span>`;
 }
 
+// A credential ID, short enough to tell passkeys apart (the test result shows the same form)
+const shortId = keyId => (keyId.length > 14 ? `${keyId.slice(0, 8)}…${keyId.slice(-4)}` : keyId);
+
+const PASSKEY_PROBLEMS = {
+  inconsistent: 'Its fingerprint doesn’t match its key, so sites refuse it.',
+  unreadable: 'Its key can’t be read, so sites refuse it.',
+  incomplete: 'It’s missing a field (keyId, pubKey or fingerprint), so sites refuse it.',
+};
+
+// Each published passkey, with how to remove it (Clau can't edit your zone)
+function passkeysView(devices) {
+  return (devices.passkeys || []).map((p, i) => `<div class="record">
+    <div class="record-row"><span class="label">Passkey</span><code>${esc(shortId(p.keyId) || `record ${i + 1}`)}</code>
+      ${p.status === 'ok' ? statusPill('ok', 'Valid') : statusPill('fail', 'Broken')}</div>
+    ${PASSKEY_PROBLEMS[p.status] ? `<p class="warn">${PASSKEY_PROBLEMS[p.status]} Remove this record.</p>` : ''}
+    <details class="remove">
+      <summary>Remove this passkey</summary>
+      <p class="note">At your DNS host, delete the TXT record named <code>${esc(devices.relativeOwner)}</code>
+        whose value contains <code>keyId=${esc(p.keyId)}</code>. Its full value:</p>
+      <div class="record-row"><span class="label">Value</span><code class="value">${esc(p.value)}</code>
+        <button type="button" class="copy" data-copy="${esc(p.value)}">Copy</button></div>
+      <p class="note">Sites stop accepting it once the change reaches them (minutes, up to the record’s TTL).
+        You can also delete the passkey from the device itself, in its password or passkey settings.</p>
+    </details>
+  </div>`).join('');
+}
+
 function checkView(check) {
   if (!check) return '';
   const m = check.idManager;
@@ -30,15 +57,23 @@ function checkView(check) {
   const devices = check.devices;
   return `<div class="check">
     <h3>Records for <span class="name">${esc(check.name)}</span></h3>
+    ${check.dnssec === 'unvalidated' ? `<p class="warn"><strong>Not validated with DNSSEC.</strong> The resolver
+      (<code>${esc(settings.resolver)}</code>) found these records but didn’t mark them as validated, so sites that
+      check DNSSEC will refuse your sign-ins. Make sure Clau asks a validating resolver such as Dit, and that
+      ${esc(check.name)}’s zone is signed: its DS record on-chain must match your DNS host’s key.</p>` : ''}
     <p class="row-head"><strong>1. Where sites send you</strong> ${pill}</p>
     ${m.error ? `<p class="error">${esc(m.error)}</p>` : ''}
     ${m.status === 'other' ? `<p class="warn">The record now says <code>${esc((m.values || []).join(' '))}</code>. Replace it with the value below.</p>` : ''}
     ${recordCard({name: m.relativeOwner, value: m.value, note: `Full name: <code>${esc(m.owner)}</code>. Publish it in ${esc(check.name)}’s zone at your DNS host.`})}
     <p class="row-head"><strong>2. Your passkey</strong> ${devices.error ? statusPill('fail', 'Resolver error')
+      : devices.count && devices.passkeys.some(p => p.status !== 'ok')
+        ? statusPill('warn', `${devices.passkeys.filter(p => p.status === 'ok').length} of ${devices.count} valid`)
       : devices.count ? statusPill('ok', devices.count === 1 ? '1 passkey published' : `${devices.count} passkeys published`)
       : statusPill('todo', 'None yet')}</p>
     <p>Create it on the device that will hold it (a phone, or a computer with a security key), at the sign-in address.
       The page gives you the record to publish at <code>${esc(devices.relativeOwner)}</code>.</p>
+    ${passkeysView(devices)}
+    ${devices.count > 1 ? '<p class="note">To tell which passkey is on which device, run a test sign-in from that device: the result shows the passkey it used.</p>' : ''}
     <div class="actions"><a class="button primary" href="https://${esc(settings.hostname)}/#/register?name=${encodeURIComponent(check.name)}" target="_blank" rel="noopener">Add a passkey</a></div>
     <p class="row-head"><strong>3. Try it</strong></p>
     <p>Signs in the way a site would, then checks the result with the records above. Version 1 ties each
