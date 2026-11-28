@@ -26,7 +26,9 @@ Handshake names), [Finestra](https://github.com/galetaire/finestra).
 
 Clau speaks the [handshake-login](https://github.com/htools-org/handshake-login)
 protocol, version 0, WebAuthn strategy, so sites built on that library work with
-it unchanged. The records, in your name's zone at your DNS host (Handshake
+it unchanged. Sites that ask for **version 1** ([PROTOCOL-V1.md](PROTOCOL-V1.md))
+get a signature tied to their own origin and the time, so it can't be replayed
+at another site; it uses the same records and passkeys. The records, in your name's zone at your DNS host (Handshake
 on-chain records can't hold names under yours, so these go where Castell's A
 and TLSA records go, e.g. Yeil):
 
@@ -81,27 +83,31 @@ resolver it asks. There's nothing to back up.
 
 ### Verifying sign-ins in your own apps
 
-`docker/web/lib/auth.js` has `verifyResponse()`, a stricter verifier than the
-library's. Besides the key fingerprint and the signature, it checks what the
-library leaves out: that the assertion is a sign-in (`webauthn.get`), that it
-was made at the name's own ID manager (origin and RP ID), user presence, and
-the challenge in its proper base64url form. Castell or Finestra can use it to
-add "Sign in with your Handshake name".
+`docker/web/lib/auth.js` (Node, no dependencies) has what a site needs:
+`newRequest({name, callbackUrl, lookupTxt})` finds the name's ID manager and
+makes a version 1 request; `verifyResponse(fragment, {challenge, origin, name,
+lookupTxt})` checks the answer. It accepts version 1 only, unless you pass
+`allowV0: true`; `requireDnssec: true` also refuses answers the resolver didn't
+validate. For version 0 it still checks what the original library leaves out:
+the assertion type, the name's own ID manager (origin and RP ID), user
+presence, and the challenge in its proper base64url form. Castell or Finestra
+can use it to add "Sign in with your Handshake name".
 
-## Known limits of protocol version 0
+## Known limits
 
-- **One passkey per name in practice.** Every device using the same ID manager
+- **Version 0 sites read one passkey.** Every device using the same ID manager
   gets the same `<prefix>`, so several passkeys mean several TXT records at
-  one name. Clau handles that, but the original library only reads the first
-  record a resolver returns. Use one passkey that syncs (Google Password
-  Manager, iCloud Keychain), or your phone from your computer through the
-  browser's QR code, and *replace* the record when you change device.
+  one name. Version 1 sites (and Clau) use them all, but the original library
+  only reads the first record a resolver returns. If you sign in at version 0
+  sites, use one passkey that syncs (Google Password Manager, iCloud Keychain),
+  or your phone from your computer through the browser's QR code, and
+  *replace* the record when you change device.
+- **Version 0 signatures aren't bound to the site.** A malicious site could
+  send you to Clau with another site's challenge. Clau warns on version 0
+  requests and shows which site is asking; version 1 fixes it in the protocol.
 - **Records are often longer than 255 characters**, the size of one TXT
   string (it depends on the credential ID). DNS hosts usually split long values
   for you; if yours doesn't, enter the two strings Clau shows.
-- **Signatures aren't bound to the site.** A malicious site could send you to
-  Clau with another site's challenge. Clau shows the requesting site to stop
-  that; the fix is in the protocol (below).
 - The original library compares the challenge in standard base64, while
   browsers write it in base64url: sites using it fail on challenges whose
   base64 contains `+` or `/`. Hex challenges usually avoid it. Not a Clau
@@ -109,8 +115,6 @@ add "Sign in with your Handshake name".
 
 ## Roadmap
 
-- **Protocol v1**: sign `origin | challenge | time` so a signature only works
-  for the site that asked; read every `_auth` record (several passkeys).
 - **Nostr**: keep a Nostr key and act as a remote signer (NIP-46) for the same
   name, alongside the `_nostr` records Castell publishes.
 - **Sign-in for the sibling apps** with `lib/auth.js`.
@@ -121,11 +125,12 @@ add "Sign in with your Handshake name".
 cd docker/web
 npm test                                        # unit tests, no dependencies
 node test/support/fake-dns.js 5399 records.json # a stand-in resolver (TXT from a JSON file)
-CLAU_RESOLVER=127.0.0.1:5399 node server.js     # setup on :3000, sign-in pages on :3001
+CLAU_RESOLVER=127.0.0.1:5399 CLAU_HOST_PORT=3001 node server.js  # setup on :3000, sign-in pages on :3001
 ```
 
 Chrome treats `http://id.localhost:3001` as secure, so passkeys work there for
-testing: set the hostname to `id.localhost` and publish
+testing: set the hostname to `id.localhost` (Clau then uses
+`http://id.localhost:<CLAU_HOST_PORT>` as its address) and publish
 `_idmanager.<name>` as `v=0;url=http://id.localhost:3001` in `records.json`.
 
 Environment variables: `PORT`, `CLAU_PUBLIC_PORT`, `CLAU_HOST_PORT`,

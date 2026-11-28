@@ -45,13 +45,13 @@ test('records and prefix match handshake-login', () => {
 test('a genuine sign-in verifies', async () => {
   const {sign, lookupTxt} = setup();
   const challenge = crypto.randomBytes(24).toString('hex');
-  assert.deepEqual(await auth.verifyResponse(sign({challenge}), {challenge, lookupTxt}), {ok: true, name: NAME, userVerified: true});
+  assert.deepEqual(await auth.verifyResponse(sign({challenge}), {challenge, lookupTxt, allowV0: true}), {ok: true, version: 0, name: NAME, userVerified: true, dnssec: false});
 });
 
 test('forgeries and replays are refused', async () => {
   const {sign, lookupTxt, zone} = setup();
   const challenge = 'c'.repeat(48);
-  const reason = async (fragment, opts = {}) => (await auth.verifyResponse(fragment, {challenge, lookupTxt, ...opts})).reason;
+  const reason = async (fragment, opts = {}) => (await auth.verifyResponse(fragment, {challenge, lookupTxt, allowV0: true, ...opts})).reason;
   assert.match(await reason(sign({challenge: 'other'})), /challenge/);
   assert.match(await reason(sign({challenge, origin: 'https://evil.example'})), /not at the name's ID manager/);
   assert.match(await reason(sign({challenge, rpId: 'evil.example'})), /RP ID/);

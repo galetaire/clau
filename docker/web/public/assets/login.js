@@ -16,15 +16,21 @@ function fail(title, message) {
   render(`<h1>${esc(title)}</h1><p class="error">${message}</p>`);
 }
 
-// #/login?state=..&id=..&callbackUrl=.. with base64 values (keeping their "=")
+// #/login?state=..&id=..&callbackUrl=.. with base64 values (keeping their "="),
+// and v=1 from sites that support version 1 (PROTOCOL-V1.md)
 function parseRequest(hash) {
   const query = hash.slice(hash.indexOf('?') + 1);
   const params = {};
+  let version = 0;
   for (const part of query.split('&')) {
     const at = part.indexOf('=');
-    if (at > 0) params[part.slice(0, at)] = atob(decodeURIComponent(part.slice(at + 1)));
+    if (at <= 0) continue;
+    const key = part.slice(0, at);
+    const value = decodeURIComponent(part.slice(at + 1));
+    if (key === 'v') version = value === '1' ? 1 : 0;
+    else if (['state', 'id', 'callbackUrl'].includes(key)) params[key] = atob(value);
   }
-  return {domain: Clau.cleanName(params.id), challenge: params.state || '', callbackUrl: params.callbackUrl || ''};
+  return {version, domain: Clau.cleanName(params.id), challenge: params.state || '', callbackUrl: params.callbackUrl || ''};
 }
 
 // The _auth records for a name on this ID manager
@@ -94,9 +100,10 @@ async function showRegister(name, {onPublished, intro = ''} = {}) {
   render(`${intro || `<h1>Add a passkey for <span class="name">${esc(name)}</span></h1>`}
     <p>Your phone, computer or security key creates a key pair. The private key never leaves it;
       you publish the public key in <strong>${esc(name)}</strong>’s DNS zone.</p>
-    ${records.length ? `<p class="warn">${esc(name)} already has a passkey on this ID manager. Sites using the original
-      handshake-login library only read one record here, so <strong>replace</strong> the old record with the new one
-      rather than adding a second.</p>` : ''}
+    ${records.length ? `<p class="warn">${esc(name)} already has a passkey on this ID manager. Sites using version 1 of
+      Login with Handshake accept every passkey you publish, so you can <strong>add</strong> this one as a second record.
+      Sites using the original handshake-login library (version 0) only read one record: if you sign in at those,
+      <strong>replace</strong> the old record instead.</p>` : ''}
     <div class="actions"><button type="button" class="primary" id="create">Create passkey</button></div>`);
   document.getElementById('create').onclick = async event => {
     const button = event.currentTarget;
@@ -153,9 +160,15 @@ function showPublish(name, relative, owner, record, onPublished) {
 // ---------- sign-in ----------
 
 async function signIn(request, records) {
+  const url = new URL(request.callbackUrl);
+  // Version 1 signs the site's origin, its challenge and the time, not the bare challenge
+  const time = Math.floor(Date.now() / 1000);
+  const challenge = request.version === 1
+    ? await Clau.v1Challenge({name: request.domain, origin: url.origin, challenge: request.challenge, time})
+    : Clau.bytes(request.challenge);
   const assertion = await navigator.credentials.get({
     publicKey: {
-      challenge: Clau.bytes(request.challenge),
+      challenge,
       rpId: location.hostname,
       allowCredentials: records.map(r => ({type: 'public-key', id: Clau.unb64(r.keyId)})),
       userVerification: 'required',
@@ -169,6 +182,10 @@ async function signIn(request, records) {
   if (await Clau.sha256hex(pem) !== record.fingerprint) {
     throw new Error('The published record is inconsistent (its fingerprint doesn’t match its key). Register the passkey again.');
   }
+  if (request.version === 1) {
+    url.hash = Clau.v1Fragment({name: request.domain, time, assertion});
+    return url.toString();
+  }
   // ResponseData, as handshake-login's generateResponseData builds it
   const response = {
     domain: btoa(request.domain),
@@ -179,7 +196,6 @@ async function signIn(request, records) {
     clientDataJSON: Clau.b64(assertion.response.clientDataJSON),
     authenticatorData: Clau.b64(assertion.response.authenticatorData),
   };
-  const url = new URL(request.callbackUrl);
   url.hash = btoa(JSON.stringify(response));
   return url.toString();
 }
@@ -197,20 +213,24 @@ async function showLogin() {
   } catch (e) {
     callback = null;
   }
-  if (!Clau.NAME_RE.test(request.domain) || !request.challenge || !callback || !/^https?:$/.test(callback.protocol)) {
+  if (!Clau.NAME_RE.test(request.domain) || !request.challenge || !callback || !/^https?:$/.test(callback.protocol) ||
+      (request.version === 1 && !Clau.CHALLENGE_RE.test(request.challenge))) {
     return fail('This sign-in link is broken', 'Go back to the site and start again.');
   }
   const stop = blocker();
   if (stop) return fail('Can’t sign in here', stop);
 
   const site = callback.protocol === 'https:' ? callback.host : `${callback.host} (not secure)`;
-  const insecure = callback.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(callback.hostname);
+  const insecure = callback.protocol !== 'https:' && !/(^|\.)localhost$/.test(callback.hostname) && !['127.0.0.1', '[::1]'].includes(callback.hostname);
   const header = `<p class="eyebrow">Login with Handshake</p>
     <h1>Sign in to <span class="site">${esc(site)}</span></h1>
     <p>as <span class="name">${esc(request.domain)}</span></p>
     ${insecure ? '<p class="warn">This site doesn’t use HTTPS, so your sign-in could be intercepted on the way back to it.</p>' : ''}
-    <p class="muted">Only continue if you just asked <strong>${esc(callback.host)}</strong> to sign you in.
-      Signing in proves to it that you own ${esc(request.domain)}.</p>`;
+    ${request.version === 1
+      ? `<p class="muted">Signing in proves to <strong>${esc(callback.host)}</strong> that you own ${esc(request.domain)}.
+        The signature only works at ${esc(callback.host)}, for the next few minutes.</p>`
+      : `<p class="warn">This site uses version 0 of Login with Handshake, so the signature isn’t tied to it.
+        Only continue if you just asked <strong>${esc(callback.host)}</strong> to sign you in.</p>`}`;
 
   const {records} = await deviceRecords(request.domain);
   if (!records.length) {
@@ -247,8 +267,12 @@ async function showCheck() {
   try {
     const result = await api('POST', '/api/test/verify', {t, response});
     if (result.ok) {
-      render(`<h1>It works</h1><p class="ok">Signed in as <strong>${esc(result.name)}</strong>. Clau checked the
-        signature, the passkey’s site and the record in ${esc(result.name)}’s zone, as a site would.</p>`);
+      render(`<h1>It works</h1><p class="ok">Signed in as <strong>${esc(result.name)}</strong> with version
+        ${result.version} of Login with Handshake. Clau checked the signature, the passkey’s site and the record in
+        ${esc(result.name)}’s zone, as a strict site would${result.version === 1 ? ', and that the signature was made for this site' : ''}.</p>
+        ${result.dnssec ? '' : `<p class="warn">The resolver didn’t mark the answers as DNSSEC-validated. Sites that
+          check this will refuse the sign-in: make sure Clau asks a validating resolver such as Dit, and that
+          ${esc(result.name)}’s zone is signed.</p>`}`);
     } else {
       fail('The sign-in didn’t verify', esc(result.reason));
     }

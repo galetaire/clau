@@ -36,10 +36,17 @@ class HttpError extends Error {
 
 // ---------- DNS ----------
 
-// TXT values at a name, through the configured Handshake resolver
+// TXT values at a name, through the configured Handshake resolver, and whether
+// the resolver validated them (DNSSEC)
 async function lookupTxt(name) {
   const response = await dns.query(settings.load().resolver, name, 'TXT');
-  return response.answers.map(answer => answer.value);
+  return {values: response.answers.map(answer => answer.value), authenticated: response.authenticated};
+}
+
+// Where the sign-in pages are reached: https://<hostname>, or for local testing
+// at a *.localhost name (which browsers treat as secure), plain HTTP on the host port
+function publicOrigin(hostname) {
+  return /(^|\.)localhost$/.test(hostname) ? `http://${hostname}:${HOST_PORT}` : `https://${hostname}`;
 }
 
 // What the sign-in pages may look up: _idmanager and _auth records only, so the
@@ -59,30 +66,35 @@ async function publicLookup(name) {
 
 // ---------- test sign-ins ----------
 
-// id -> {challenge, name, expires}; single use
+// id -> {challenge, name, version, origin, expires}; single use
 const tests = new Map();
 
+// A sign-in as a site would start it. The site is Clau itself (its /check page),
+// in version 1 (PROTOCOL-V1.md) or, to test sites on the original library, version 0.
 function startTest(body) {
   const {hostname} = settings.load();
   if (!hostname) throw new HttpError(400, 'Set the hostname of your ID manager first.');
   const name = String(body.name || '').trim().toLowerCase().replace(/\/$/, '');
   if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  const version = Number(body.version ?? 1) === 0 ? 0 : 1;
   for (const [id, test] of tests) if (test.expires < Date.now()) tests.delete(id);
   const id = crypto.randomBytes(12).toString('hex');
+  // Hex: version 0 sites using the original library fail on some base64 challenges (README)
   const challenge = crypto.randomBytes(24).toString('hex');
-  tests.set(id, {challenge, name, expires: Date.now() + TEST_TTL});
-  const b64 = text => Buffer.from(text, 'latin1').toString('base64');
-  // Exactly what a site using handshake-login sends (generateRequestUrl)
-  const callbackUrl = `https://${hostname}/check?t=${id}`;
-  return {url: `https://${hostname}/#/login?state=${b64(challenge)}&id=${b64(name)}&callbackUrl=${b64(callbackUrl)}`};
+  const origin = publicOrigin(hostname);
+  tests.set(id, {challenge, name, version, origin, expires: Date.now() + TEST_TTL});
+  const url = auth.requestUrl({idManagerUrl: origin, name, challenge, callbackUrl: `${origin}/check?t=${id}`, version});
+  return {url, version};
 }
 
 async function finishTest(body) {
   const test = tests.get(String(body.t || ''));
   if (!test || test.expires < Date.now()) throw new HttpError(404, 'This test has expired. Start a new one from Clau\'s setup page.');
   tests.delete(String(body.t));
-  const result = await auth.verifyResponse(String(body.response || ''), {challenge: test.challenge, lookupTxt});
-  if (result.ok && result.name !== test.name) return {ok: false, reason: `signed in as ${result.name}, not ${test.name}`};
+  const result = await auth.verifyResponse(String(body.response || ''), {
+    challenge: test.challenge, origin: test.origin, name: test.name, lookupTxt, allowV0: test.version === 0,
+  });
+  if (result.ok && result.version !== test.version) return {ok: false, reason: `asked for version ${test.version}, got version ${result.version}`};
   return result;
 }
 
@@ -93,7 +105,7 @@ function settingsView() {
   return {
     ...current,
     hostPort: HOST_PORT,
-    idManagerRecord: current.hostname ? auth.idManagerRecord(`https://${current.hostname}`) : '',
+    idManagerRecord: current.hostname ? auth.idManagerRecord(publicOrigin(current.hostname)) : '',
   };
 }
 
@@ -120,7 +132,7 @@ async function checkName(body) {
   if (!hostname) throw new HttpError(400, 'Set the hostname of your ID manager first.');
   const name = String(body.name || '').trim().toLowerCase().replace(/\/$/, '');
   if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
-  const wanted = auth.idManagerRecord(`https://${hostname}`);
+  const wanted = auth.idManagerRecord(publicOrigin(hostname));
   const owner = auth.authOwner(name, hostname);
   const look = async query => {
     try {
@@ -137,7 +149,7 @@ async function checkName(body) {
     idManager: {
       owner: `_idmanager.${name}`, relativeOwner: '_idmanager', value: wanted, ...manager,
       status: manager.error ? 'error'
-        : managerRecords.some(r => r.url && r.url.replace(/\/+$/, '') === `https://${hostname}`) ? 'ok'
+        : managerRecords.some(r => r.url && r.url.replace(/\/+$/, '') === publicOrigin(hostname)) ? 'ok'
         : managerRecords.length ? 'other' : 'missing',
     },
     devices: {

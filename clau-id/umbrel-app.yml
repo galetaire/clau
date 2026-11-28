@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.1.0"
+version: "0.2.0"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -16,7 +16,7 @@ description: >-
 
   Passkeys never leave your devices, so Clau stores nothing secret: only the
   hostname of its sign-in pages and the resolver it uses. It speaks the
-  handshake-login protocol (version 0), so it works with sites built on that
+  handshake-login protocol, version 0 and the site-bound version 1, so it works with sites built on that
   library, and checks its own setup with a built-in test sign-in.
 
 
@@ -32,8 +32,11 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  First version: passkey sign-in for Handshake names (handshake-login v0,
-  WebAuthn), setup checks and a test sign-in.
+  Login with Handshake version 1: sites that ask for it get a signature tied
+  to their own origin and the time, so it can't be replayed at another site,
+  and every passkey you publish works. Same records and passkeys as before;
+  version 0 sites keep working, with a warning on the sign-in page. The test
+  sign-in now checks both versions and reports DNSSEC validation.
 dependencies: []
 path: ""
 defaultUsername: ""

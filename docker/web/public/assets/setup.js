@@ -41,8 +41,11 @@ function checkView(check) {
       The page gives you the record to publish at <code>${esc(devices.relativeOwner)}</code>.</p>
     <div class="actions"><a class="button primary" href="https://${esc(settings.hostname)}/#/register?name=${encodeURIComponent(check.name)}" target="_blank" rel="noopener">Add a passkey</a></div>
     <p class="row-head"><strong>3. Try it</strong></p>
-    <p>Signs in the way a site would, then checks the result with the records above.</p>
-    <div class="actions"><button type="button" id="test">Test a sign-in</button></div>
+    <p>Signs in the way a site would, then checks the result with the records above. Version 1 ties each
+      signature to the site that asked; test version 0 too if you sign in at sites built on the original
+      handshake-login library.</p>
+    <div class="actions"><button type="button" data-test="1">Test a sign-in</button>
+      <button type="button" data-test="0">Test version 0</button></div>
   </div>`;
 }
 
@@ -114,13 +117,12 @@ function render() {
       button.disabled = false;
     };
   }
-  const test = document.getElementById('test');
-  if (test) {
+  for (const test of app.querySelectorAll('[data-test]')) {
     test.onclick = async () => {
       // Open the window first, in the click, so popup blockers allow it
       const win = window.open('about:blank', '_blank');
       try {
-        const {url} = await api('POST', '/api/test', {name: lastCheck.name});
+        const {url} = await api('POST', '/api/test', {name: lastCheck.name, version: Number(test.dataset.test)});
         if (win) win.location = url;
         else location.href = url;
       } catch (e) {

@@ -4,11 +4,14 @@
 // htools-org/handshake-login (version 0) exactly, so sites using it can verify
 // what Clau signs: btoa/atob on "binary strings", standard base64 with the
 // padding stripped from keyId and pubKey, prefix = sha256(name + hostname).
+// Version 1 (PROTOCOL-V1.md) uses base64url and the same records; its
+// functions here must match lib/auth.js, which test/v1.test.js checks.
 const Clau = (() => {
   const bin = buffer => String.fromCharCode(...new Uint8Array(buffer));
   const bytes = text => Uint8Array.from(text, c => c.charCodeAt(0) & 0xff);
   const b64 = buffer => btoa(bin(buffer));
   const unb64 = text => bytes(atob(text));
+  const b64url = buffer => b64(buffer).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const hex = buffer => [...new Uint8Array(buffer)].map(b => b.toString(16).padStart(2, '0')).join('');
 
   const sha256 = async text => crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -29,6 +32,26 @@ const Clau = (() => {
   async function pem(spki) {
     const key = await crypto.subtle.importKey('spki', spki, {name: 'ECDSA', namedCurve: 'P-256'}, true, ['verify']);
     return `-----BEGIN PUBLIC KEY-----\n${b64(await crypto.subtle.exportKey('spki', key))}\n-----END PUBLIC KEY-----`;
+  }
+
+  // ---------- version 1 ----------
+
+  const V1_TAG = 'hns-login/1';
+  const CHALLENGE_RE = /^[\x21-\x7e]{16,256}$/;
+  // WebAuthn's challenge: the SHA-256 of the name, the asking site's origin,
+  // its challenge and the time, so the signature only works for that site
+  const v1Challenge = ({name, origin, challenge, time}) =>
+    crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${V1_TAG}\n${name}\n${origin}\n${challenge}\n${time}`));
+  // The callback URL's fragment: hns-login=<base64url of the JSON response>
+  function v1Fragment({name, time, assertion}) {
+    const response = {
+      v: 1, name, time,
+      keyId: b64url(assertion.rawId),
+      clientDataJSON: b64url(assertion.response.clientDataJSON),
+      authenticatorData: b64url(assertion.response.authenticatorData),
+      signature: b64url(assertion.response.signature),
+    };
+    return `hns-login=${b64url(new TextEncoder().encode(JSON.stringify(response)))}`;
   }
 
   const NAME_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;
@@ -77,5 +100,5 @@ const Clau = (() => {
     }
   }
 
-  return {bin, bytes, b64, unb64, sha256, sha256hex, prefix, parseRecord, pem, NAME_RE, cleanName, esc, api, recordCard, bindCopy};
+  return {bin, bytes, b64, b64url, unb64, V1_TAG, CHALLENGE_RE, v1Challenge, v1Fragment, sha256, sha256hex, prefix, parseRecord, pem, NAME_RE, cleanName, esc, api, recordCard, bindCopy};
 })();
