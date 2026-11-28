@@ -283,6 +283,117 @@ async function showCheck() {
   }
 }
 
+// ---------- Nostr signer (NIP-46) ----------
+
+const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slice(-6)}` : text);
+
+async function nostrInfo() {
+  const nostr = await api('GET', '/api/nostr/info');
+  if (!nostr.enabled) throw new Error('Clau’s Nostr signer isn’t set up. Add a key and a name in Clau’s setup page.');
+  return nostr;
+}
+
+// #/nostr: make a bunker:// link, or paste an app's nostrconnect:// link.
+// #/nostr?uri=nostrconnect://… comes from apps using NIP-46's nostrconnect_url.
+async function showNostr() {
+  const stop = blocker();
+  if (stop) return fail('Can’t use the signer here', stop);
+  let nostr;
+  try {
+    nostr = await nostrInfo();
+  } catch (e) {
+    return fail('Nostr signer', esc(e.message));
+  }
+  const uri = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('uri');
+  if (uri) return startApproval({type: 'nostrconnect', uri});
+  render(`<p class="eyebrow">Nostr signer</p>
+    <h1>Connect an app to <span class="name">${esc(nostr.name)}</span></h1>
+    <p class="muted">Clau keeps your Nostr key (<code>${esc(shortKey(nostr.npub))}</code>) and signs for the apps you
+      approve with your passkey. The key never leaves Clau.</p>
+    <h2>With a bunker link</h2>
+    <p>For apps that ask for a <em>bunker</em> or <em>remote signer</em> link.</p>
+    <div class="actions"><button type="button" class="primary" id="link">Create a link</button></div>
+    <form id="connect" class="inline" novalidate>
+      <h2>With the app’s link</h2>
+      <label for="uri">Paste the app’s <code>nostrconnect://</code> link</label>
+      <div class="row"><input id="uri" autocomplete="off" spellcheck="false" placeholder="nostrconnect://…">
+        <button type="submit">Continue</button></div>
+    </form>`);
+  document.getElementById('link').onclick = () => startApproval({type: 'link'});
+  document.getElementById('connect').onsubmit = event => {
+    event.preventDefault();
+    startApproval({type: 'nostrconnect', uri: document.getElementById('uri').value});
+  };
+}
+
+async function startApproval(request) {
+  try {
+    showApproval(await api('POST', '/api/nostr/approvals', request));
+  } catch (e) {
+    fail('Can’t connect this app', esc(e.message));
+  }
+}
+
+// #/nostr/approve?id=…: where apps send you (NIP-46 auth_url)
+async function showApprovalById() {
+  const stop = blocker();
+  if (stop) return fail('Can’t approve here', stop);
+  const id = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('id');
+  try {
+    showApproval(await api('GET', `/api/nostr/approval?id=${encodeURIComponent(id || '')}`));
+  } catch (e) {
+    fail('Can’t approve this app', esc(e.message));
+  }
+}
+
+function showApproval(approval) {
+  const client = approval.app || {};
+  const appName = client.name || 'An app';
+  const appLine = client.url ? ` (<a href="${esc(client.url)}" target="_blank" rel="noopener noreferrer">${esc(client.url.replace(/^https?:\/\//, ''))}</a>)` : '';
+  const header = approval.type === 'link'
+    ? `<p class="eyebrow">Nostr signer</p><h1>Create a connection link</h1>
+      <p>Approving with your passkey makes a <code>bunker://</code> link for <strong>one</strong> app. It works once, in the
+        next 10 minutes.</p>`
+    : `<p class="eyebrow">Nostr signer</p><h1><span class="site">${esc(appName)}</span>${appLine} wants to use your Nostr key</h1>
+      <p class="muted">App key <code>${esc(shortKey(client.pubkey || ''))}</code>. Names and links are what the app says about itself.</p>`;
+  render(`${header}
+    <p>Once connected, the app can sign any event and encrypt or decrypt messages as <strong>${esc(approval.name)}</strong>
+      (<code>${esc(shortKey(approval.npub))}</code>), until you remove it in Clau’s setup page.</p>
+    <div class="actions"><button type="button" class="primary" id="approve">Approve with passkey</button>
+      <button type="button" id="deny">${approval.type === 'link' ? 'Cancel' : 'Deny'}</button></div>`);
+  document.getElementById('deny').onclick = async () => {
+    await api('POST', '/api/nostr/deny', {id: approval.id}).catch(() => {});
+    render(`<h1>${approval.type === 'link' ? 'Cancelled' : 'Refused'}</h1><p class="muted">Nothing was connected.</p>`);
+  };
+  document.getElementById('approve').onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const {records} = await deviceRecords(approval.name);
+      if (!records.length) {
+        throw new Error(`${approval.name} has no passkey on this ID manager yet. Add one first, from Clau’s home page.`);
+      }
+      // A version 1 sign-in at Clau itself, bound to this approval's challenge
+      const signed = await signIn({version: 1, domain: approval.name, challenge: approval.challenge, callbackUrl: `${location.origin}/`}, records);
+      const result = await api('POST', '/api/nostr/approve', {id: approval.id, response: new URL(signed).hash.slice(1)});
+      if (!result.ok) throw new Error(result.reason);
+      if (result.bunker) {
+        return render(`<h1>Your connection link</h1>
+          <p>Paste it into your Nostr app, where it asks for a <em>bunker</em> or <em>remote signer</em> link.
+            It works once, in the next 10 minutes.</p>
+          <div class="record"><div class="record-row"><span class="label">Link</span><code class="value">${esc(result.bunker)}</code>
+            <button type="button" class="copy" data-copy="${esc(result.bunker)}">Copy</button></div></div>`);
+      }
+      render(`<h1>Connected</h1><p class="ok"><strong>${esc((result.app && result.app.name) || appName)}</strong> can now
+        use your Nostr key. Go back to it.</p>`);
+    } catch (e) {
+      button.disabled = false;
+      const reason = e.name === 'NotAllowedError' ? 'Cancelled, or none of this name’s passkeys is on this device.' : e.message;
+      app.insertAdjacentHTML('beforeend', `<p class="error">${esc(reason)}</p>`);
+    }
+  };
+}
+
 // ---------- home ----------
 
 function showHome() {
@@ -300,6 +411,11 @@ function showHome() {
     if (!Clau.NAME_RE.test(name)) return;
     location.hash = `#/register?name=${encodeURIComponent(name)}`;
   };
+  api('GET', '/api/nostr/info').then(nostr => {
+    if (nostr.enabled && (location.hash === '' || location.hash === '#/')) {
+      app.insertAdjacentHTML('beforeend', `<p class="muted"><a href="#/nostr">Connect a Nostr app</a> to ${esc(nostr.name)}’s key.</p>`);
+    }
+  }).catch(() => {});
 }
 
 async function route() {
@@ -311,6 +427,8 @@ async function route() {
   try {
     if (location.pathname === '/check') return await showCheck();
     if (location.hash.startsWith('#/login')) return await showLogin();
+    if (location.hash.startsWith('#/nostr/approve')) return await showApprovalById();
+    if (location.hash.startsWith('#/nostr')) return await showNostr();
     if (location.hash.startsWith('#/register')) {
       const name = Clau.cleanName(new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('name'));
       if (!Clau.NAME_RE.test(name)) return showHome();

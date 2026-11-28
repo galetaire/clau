@@ -8,7 +8,7 @@ services:
       APP_PORT: 3000
 
   web:
-    image: ghcr.io/galetaire/clau:0.2.2
+    image: ghcr.io/galetaire/clau:0.3.0
     restart: on-failure
     environment:
       - TZ=Etc/UTC
@@ -26,5 +26,5 @@ services:
       # name (e.g. id.galetaire). The setup page stays behind the Umbrel login.
       - "4750:3001"
     volumes:
-      # settings.json: the sign-in hostname and the resolver
+      # settings.json (sign-in hostname, resolver) and nostr.json (the Nostr key)
       - ${APP_DATA_DIR}/data:/data

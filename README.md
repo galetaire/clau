@@ -42,9 +42,14 @@ Clau's setup page and sign-in pages give you every value to copy.
 
 ## What Clau keeps
 
-Nothing secret. Passkeys stay on your devices; the public keys live in DNS.
-Clau stores only `settings.json`: the hostname of its sign-in pages and the
-resolver it asks. There's nothing to back up.
+For sign-ins, nothing secret. Passkeys stay on your devices, and the public
+keys live in DNS. `settings.json` holds the hostname of Clau's sign-in pages and
+the resolver it asks.
+
+The [Nostr signer](#nostr-signer), if you use it, is different: `nostr.json`
+holds your **Nostr secret key**, readable only by Clau, plus the apps you
+connected. It's in your Umbrel's backups. Keep your own copy of the nsec as
+well: the setup page shows it.
 
 ## Setup
 
@@ -68,12 +73,50 @@ resolver it asks. There's nothing to back up.
 7. **Test a sign-in** from the setup page. Clau signs in the way a site would
    and verifies the result like a strict site (see below).
 
+## Nostr signer
+
+Clau can also keep your Nostr key and sign for your Nostr apps as a remote
+signer ([NIP-46](https://github.com/nostr-protocol/nips/blob/master/46.md),
+a "bunker"). The key stays on your Umbrel; apps send signing requests over
+Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
+**approved with your passkey**, the same one you use for Login with Handshake.
+
+1. In the setup page's **Nostr signer** panel, generate a key or import your
+   nsec, and set the Handshake name it belongs to.
+2. Publish the `_nostr` record it shows, `v=nostr1;pk=<hex>` (the format in
+   Castell's [NOSTR-RECORD.md](https://github.com/galetaire/castell/blob/main/NOSTR-RECORD.md)).
+   If you use Castell, add the npub in the site's *Nostr identities* card
+   instead: it publishes the same record and NIP-05's `nostr.json`.
+3. To connect an app, open `https://id.galetaire/#/nostr` on a device with your
+   passkey. Then either:
+   - **Create a link**: approve with your passkey, then paste the
+     `bunker://` link into the app. It works once, within 10 minutes.
+   - **Paste the app's `nostrconnect://` link**, and approve with your passkey.
+
+   An app that connects with an old link gets Clau's approval page instead
+   (NIP-46's `auth_url`), if it supports that.
+
+Approved apps can sign any event and encrypt or decrypt messages until you
+remove them in the setup page, or they log out. The setup page lists them
+with recent activity. Approvals are version 1 sign-ins at Clau's own address,
+checked against your name's `_auth` records like any other sign-in.
+
+Clau's relays default to `wss://relay.nsec.app` and `wss://relay.damus.io`.
+Apps that connect with their own `nostrconnect://` link are also answered on
+the relays they name.
+
 ## Security
 
 - The setup page is behind the Umbrel login and only accepts connections
   routed by Umbrel; changes need an `X-Clau` header. The public port (4750)
   serves only the sign-in pages, a lookup limited to `_idmanager` and `_auth`
-  records, and the test result.
+  records, the test result, and the Nostr approval pages. Those do nothing
+  without your passkey; unapproved requests expire after 10 minutes and are
+  capped at 20.
+- The Nostr signer verifies each request's signature (BIP-340) before
+  decrypting it, ignores requests more than 10 minutes old, and answers only
+  apps you approved. Its cryptography is Node's own, plus a Schnorr
+  implementation tested against the BIP-340 and NIP-44 test vectors.
 - The sign-in page always shows **which site is asking**. Only continue if you
   just asked that site to sign you in.
 - Passkeys require user verification (fingerprint, face or PIN), are P-256
@@ -122,9 +165,8 @@ of the last sign-in. It's the easiest way to try Clau from another site.
 
 ## Roadmap
 
-- **Nostr**: keep a Nostr key and act as a remote signer (NIP-46) for the same
-  name, alongside the `_nostr` records Castell publishes.
 - **Sign-in for the sibling apps** with `lib/auth.js`.
+- **Nostr signer**: per-app permissions, and a QR code for `bunker://` links.
 
 ## Development
 

@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.2.2"
+version: "0.3.0"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -14,10 +14,14 @@ description: >-
   your name's DNS zone. No account, password or company in between.
 
 
-  Passkeys never leave your devices, so Clau stores nothing secret: only the
-  hostname of its sign-in pages and the resolver it uses. It speaks the
-  handshake-login protocol, version 0 and the site-bound version 1, so it works with sites built on that
-  library, and checks its own setup with a built-in test sign-in.
+  Passkeys never leave your devices, so for sign-ins Clau stores nothing
+  secret. It speaks the handshake-login protocol, version 0 and the site-bound
+  version 1, and checks its own setup with a built-in test sign-in.
+
+
+  Clau can also keep your Nostr key and sign for your Nostr apps as a remote
+  signer (NIP-46 "bunker"). You approve each app with the same passkey, and
+  the key never leaves your Umbrel.
 
 
   Clau's sign-in pages need HTTPS that your browser trusts, at a name of
@@ -32,15 +36,13 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  The setup page lists each published passkey, flags broken records, and
-  shows how to remove a passkey at your DNS host. It also warns when the
-  resolver doesn't validate your records with DNSSEC, and a test sign-in now
-  shows which passkey the device used.
+  Nostr signer: Clau can keep your Nostr key (generated or imported) and sign
+  for your Nostr apps over NIP-46, with each app approved by your passkey. Set
+  it up in the new Nostr signer panel, then connect apps from your sign-in
+  address's /#/nostr page with a bunker:// link or the app's nostrconnect://
+  link. The panel lists connected apps and recent activity, checks your name's
+  _nostr record, and backs up or replaces the key.
 
-
-  From 0.2.0 and 0.2.1: Login with Handshake version 1 (signatures tied to the
-  site that asked, every passkey works), and working Copy buttons in the setup
-  page.
 dependencies: []
 path: ""
 defaultUsername: ""

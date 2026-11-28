@@ -48,8 +48,8 @@ label { font-weight: 600; font-size: .92rem; }
 .hint { color: var(--muted); font-size: .85rem; margin-top: -4px; }
 .row { display: flex; gap: 8px; align-items: center; }
 .prefix { color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
-input { font: inherit; width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
-input:focus-visible, button:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input, textarea { font: inherit; width: 100%; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); }
+input:focus-visible, textarea:focus-visible, button:focus-visible, .button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 button, .button { font: inherit; font-weight: 600; padding: 9px 16px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; text-decoration: none; white-space: nowrap; }
 button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -82,3 +82,9 @@ button.copy { padding: 3px 10px; font-size: .8rem; }
 /* Removing a passkey: closed by default under each passkey */
 details.remove > summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
 details.remove[open] { display: grid; gap: 8px; }
+
+/* Nostr signer */
+textarea { resize: vertical; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: .9rem; }
+ul.relays, ul.activity { list-style: none; padding: 0; margin: .6rem 0 0; display: grid; gap: 6px; }
+ul.relays li, ul.activity li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; overflow-wrap: anywhere; }
+body.login h2 { margin-top: 1.4rem; }

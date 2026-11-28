@@ -12,6 +12,7 @@ const path = require('path');
 const auth = require('./lib/auth');
 const dns = require('./lib/dns');
 const settings = require('./lib/settings');
+const {createSigner} = require('./lib/signer');
 const {isTrustedSource} = require('./lib/source');
 
 const ADMIN_PORT = Number(process.env.PORT || 3000);
@@ -96,6 +97,52 @@ async function finishTest(body) {
   });
   if (result.ok && result.version !== test.version) return {ok: false, reason: `asked for version ${test.version}, got version ${result.version}`};
   return result;
+}
+
+// ---------- Nostr signer (NIP-46) ----------
+
+const signerOrigin = () => {
+  const {hostname} = settings.load();
+  return hostname ? publicOrigin(hostname) : '';
+};
+
+// Approvals are version 1 sign-ins at Clau's own origin, as the key's name
+const signer = createSigner({
+  dataDir: settings.DATA,
+  origin: signerOrigin,
+  verifyPasskey: (fragment, {challenge, name}) => auth.verifyResponse(fragment, {challenge, origin: signerOrigin(), name, lookupTxt}),
+});
+
+// The signer's errors are meant for people: show them as such
+const plain = fn => async body => {
+  try {
+    return await fn(body);
+  } catch (e) {
+    throw e instanceof HttpError ? e : new HttpError(400, e.message);
+  }
+};
+
+// The signer's state, and whether the name's _nostr record (NOSTR-RECORD.md
+// in Castell) names this key
+async function nostrView() {
+  const status = signer.status();
+  let record = null;
+  if (status.name && status.pubkey) {
+    const owner = `_nostr.${status.name}`;
+    try {
+      const response = await dns.query(settings.load().resolver, owner, 'TXT');
+      const keys = response.answers.map(a => a.value).filter(v => /^\s*v=nostr1\s*;/.test(v))
+        .map(v => (/(?:^|;)\s*pk=([0-9a-f]{64})/i.exec(v) || [])[1]).filter(Boolean).map(k => k.toLowerCase());
+      record = {
+        owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`, found: keys,
+        status: !keys.length ? 'missing' : keys.length === 1 && keys[0] === status.pubkey ? 'ok' : 'other',
+      };
+    } catch (e) {
+      record = {owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`, error: e.message};
+    }
+  }
+  const {activity, ...rest} = status;
+  return {...rest, record, activity: activity.slice(0, 20), origin: signerOrigin()};
 }
 
 // ---------- admin ----------
@@ -241,11 +288,37 @@ const adminRoutes = {
   'PUT /api/settings': body => saveSettings(body),
   'POST /api/check': body => checkName(body),
   'POST /api/test': body => startTest(body),
+  'GET /api/nostr': () => nostrView(),
+  'PUT /api/nostr': plain(async body => {
+    signer.configure({name: body.name, relays: body.relays});
+    return nostrView();
+  }),
+  'POST /api/nostr/key': plain(async body => {
+    signer.setKey({generate: body.generate === true, nsec: body.nsec});
+    return nostrView();
+  }),
+  'POST /api/nostr/key/remove': plain(async () => {
+    signer.removeKey();
+    return nostrView();
+  }),
+  'POST /api/nostr/key/export': () => ({nsec: signer.exportKey()}),
+  'POST /api/nostr/connections/remove': plain(async body => {
+    signer.removeConnection(String(body.pubkey || ''));
+    return nostrView();
+  }),
 };
 const publicRoutes = {
   'GET /api/info': () => ({hostname: settings.load().hostname}),
   'GET /api/txt': body => publicLookup(body.name),
   'POST /api/test/verify': body => finishTest(body),
+  'GET /api/nostr/info': () => signer.publicInfo(),
+  'POST /api/nostr/approvals': plain(body => signer.newApproval({type: body.type, uri: body.uri})),
+  'GET /api/nostr/approval': plain(body => signer.approvalView(body.id)),
+  'POST /api/nostr/approve': plain(body => signer.approve(body.id, body.response)),
+  'POST /api/nostr/deny': plain(body => {
+    signer.deny(body.id);
+    return {ok: true};
+  }),
 };
 
 const admin = http.createServer(handler(adminRoutes, {'/': 'setup.html'}, {trusted: true}));
@@ -253,5 +326,6 @@ const pub = http.createServer(handler(publicRoutes, {'/': 'login.html', '/check'
 
 admin.listen(ADMIN_PORT, () => console.log(`Clau setup on port ${ADMIN_PORT}`));
 pub.listen(PUBLIC_PORT, () => console.log(`Clau sign-in pages on port ${PUBLIC_PORT} (host port ${HOST_PORT})`));
+signer.start();
 
-module.exports = {admin, pub};
+module.exports = {admin, pub, signer};
