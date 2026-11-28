@@ -28,7 +28,7 @@ pre { font: .85em ui-monospace, "SF Mono", Menlo, monospace; background: var(--c
 
 .masthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: 720px; margin: 0 auto; padding: 20px 16px 8px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font: 600 1.2rem Georgia, "Iowan Old Style", serif; }
-.masthead nav a { font-size: .9rem; }
+.masthead nav a { font-size: .9rem; white-space: nowrap; }
 main { max-width: 720px; margin: 0 auto; padding: 12px 16px 48px; display: grid; gap: 18px; }
 footer { max-width: 720px; margin: 0 auto; padding: 0 16px 32px; color: var(--muted); font-size: .8rem; }
 
@@ -93,3 +93,9 @@ tr:first-child > * { border-top: 0; }
   .panel { padding: 16px; }
   .checks th { width: 30%; }
 }
+
+/* setup page */
+.row.between { justify-content: space-between; flex-wrap: nowrap; }
+.row .muted { flex: none; }
+ol.steps { padding-left: 1.3rem; margin: .5rem 0 0; }
+ol.steps li { margin: .35rem 0; }

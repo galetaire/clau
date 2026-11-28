@@ -1,0 +1,30 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      # The format here is: <app-id>_<docker-service-name>_1
+      APP_HOST: clau-guestbook_web_1
+      APP_PORT: 3000
+
+  web:
+    image: ghcr.io/galetaire/clau-guestbook:0.1.0
+    restart: on-failure
+    environment:
+      - TZ=Etc/UTC
+      # The setup page only accepts connections routed by Umbrel (Clau's lib/source.js).
+      # Older umbrelOS versions route through this app_proxy container.
+      - CLAU_PROXY_HOST=clau-guestbook_app_proxy_1
+      # Dit's DNS port on this Umbrel
+      - GUESTBOOK_RESOLVER=host.docker.internal:5300
+      # The host port below, shown in the setup page
+      - GUESTBOOK_HOST_PORT=4752
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # The guestbook, for Castell to serve over HTTPS at its name
+      # (e.g. guestbook.galetaire). The setup page stays behind the Umbrel login.
+      - "4752:3001"
+    volumes:
+      # settings.json (address, resolver) and messages.json
+      - ${APP_DATA_DIR}/data:/data

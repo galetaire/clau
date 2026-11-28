@@ -27,29 +27,33 @@ packages.
 
 ## Run it
 
-Set where people open it, since version 1 signatures are bound to that origin,
-and point it at a DNSSEC-validating Handshake resolver, such as Dit's DNS port
-on an Umbrel:
+**On Umbrel**, install *Handshake guestbook* from the Clau app store, the same
+community store as Clau. Open it from the Umbrel dashboard to reach its setup
+page, behind the Umbrel login. Set its address, a name under one of yours such
+as `guestbook.galetaire`, then follow the steps it shows:
 
-```
-docker compose up -d --build     # from this folder; edit docker-compose.yml first
-```
+1. In Castell, add the site and point it at `<your Umbrel's LAN address>:4752`.
+2. Publish the A and TLSA records Castell gives you.
+3. On each device you sign in from, trust DANE sites (Dit's DANE proxy, or
+   Fingertip on a computer), as you do for Clau's sign-in pages.
 
-Then publish port 4800 over HTTPS at that name. With Castell, for example, add
-the site `guestbook.<your name>`, point it at `<your Umbrel's LAN address>:4800`,
-and publish the A and TLSA records it gives you. Your browser needs to trust
-DANE sites (Dit's DANE proxy, or Fingertip), as it does for Clau's sign-in
-pages.
+The setup page also lists the messages, so you can delete spam.
+
+**Elsewhere**, run `docker compose up -d --build` in this folder. The setup
+page is at http://localhost:4751; publish port 4752 over HTTPS at the address
+you set there.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `GUESTBOOK_ORIGIN` | `http://guestbook.localhost:4800` | The address people open; signatures are bound to it |
-| `GUESTBOOK_RESOLVER` | `host.docker.internal:5300` | `host:port` or a DNS-over-HTTPS URL |
-| `GUESTBOOK_DATA` | `.dev-data` (`/data` in the image) | Where `messages.json` is kept |
-| `PORT` | `4800` | |
+| `GUESTBOOK_HOSTNAME` | none | The starting address, until you set one in the setup page |
+| `GUESTBOOK_RESOLVER` | `host.docker.internal:5300` | The starting resolver: `host:port` or a DNS-over-HTTPS URL |
+| `GUESTBOOK_DATA` | `.dev-data` (`/data` in the image) | Where `settings.json` and `messages.json` are kept |
+| `PORT` | `4800` (`3001` in the image) | The guestbook |
+| `GUESTBOOK_ADMIN_PORT` | off (`3000` in the image) | The setup page; it only answers connections routed by Umbrel or from the container's gateway (Clau's `lib/source.js`) |
+| `GUESTBOOK_HOST_PORT` | `PORT` | The guestbook's port on the host, shown in the setup page |
 
 Sessions and sign-ins in progress are kept in memory, so restarting signs
-everyone out. Messages are kept in `messages.json`.
+everyone out. So does changing the address.
 
 ## Local development
 
@@ -58,7 +62,7 @@ on your computer over plain HTTP. From the repository root:
 
 ```
 node docker/web/test/support/fake-dns.js 5399 records.json
-GUESTBOOK_RESOLVER=127.0.0.1:5399 node examples/guestbook/server.js
+GUESTBOOK_HOSTNAME=guestbook.localhost GUESTBOOK_RESOLVER=127.0.0.1:5399 node examples/guestbook/server.js
 ```
 
 Open http://guestbook.localhost:4800. `records.json` holds the

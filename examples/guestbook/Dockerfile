@@ -6,15 +6,18 @@ FROM node:22-alpine
 RUN apk add --no-cache su-exec tini
 
 COPY examples/guestbook /opt/guestbook
-COPY docker/web/lib/auth.js docker/web/lib/dns.js /opt/guestbook/lib/
+COPY docker/web/lib/auth.js docker/web/lib/dns.js docker/web/lib/source.js /opt/guestbook/lib/
 
+# 3001: the guestbook, published over HTTPS (e.g. by Castell)
+# 3000: the setup page, behind the Umbrel login
 ENV NODE_ENV=production \
-    PORT=4800 \
+    PORT=3001 \
+    GUESTBOOK_ADMIN_PORT=3000 \
     GUESTBOOK_DATA=/data
 
-EXPOSE 4800
+EXPOSE 3000 3001
 VOLUME /data
 
 ENTRYPOINT ["/sbin/tini", "--"]
 # A bind-mounted /data is created as root: hand it to node, then run as node
-CMD ["sh", "-c", "mkdir -p /data && chown node:node /data && exec su-exec node node /opt/guestbook/server.js"]
+CMD ["sh", "-c", "mkdir -p /data && chown -R node:node /data && exec su-exec node node /opt/guestbook/server.js"]

@@ -1,0 +1,39 @@
+manifestVersion: 1
+id: clau-guestbook
+name: Handshake guestbook
+tagline: A guestbook people sign with their Handshake name
+icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-guestbook/guestbook.svg
+category: networking
+version: "0.1.0"
+port: 4751
+description: >-
+  A guestbook that people sign with their Handshake name, through Login with
+  Handshake. It finds each name's ID manager (such as Clau) through the name's
+  _idmanager record and checks the passkey signature against the key in the
+  name's DNS zone, so it works with any ID manager.
+
+
+  It's also a test bench for Login with Handshake: a sign-in can ask for
+  version 1 or version 0 and require DNSSEC, and a details page shows each step
+  of the last sign-in, from the request to every DNS lookup.
+
+
+  Set its address in the app (a name under one of yours, such as
+  guestbook.galetaire), publish it with Castell (forwarding the name to port
+  4752 of your Umbrel), and use Dit's DANE proxy or Fingertip on your devices.
+  Names are looked up through Dit.
+developer: galetaire
+website: https://github.com/galetaire/clau/tree/main/examples/guestbook
+submitter: galetaire
+submission: https://github.com/galetaire/clau
+repo: https://github.com/galetaire/clau
+support: https://github.com/galetaire/clau/issues
+gallery: []
+releaseNotes: >-
+  First release: sign the guestbook with your Handshake name, test options for
+  version 0 and DNSSEC, a step-by-step page for the last sign-in, and a setup
+  page to set its address and delete messages.
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

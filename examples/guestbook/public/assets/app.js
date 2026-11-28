@@ -68,9 +68,21 @@ function messageList(messages) {
   </li>`).join('')}</ol>`;
 }
 
+// Sign-ins are bound to the guestbook's address, so they only work there
+function elsewhere(state) {
+  if (!state.origin) {
+    return `<section class="panel"><h2>Not set up yet</h2>
+      <p class="muted">This guestbook has no address yet. Its owner sets one in the guestbook’s setup page.</p></section>`;
+  }
+  return `<section class="panel"><h2>Sign at ${esc(new URL(state.origin).host)}</h2>
+    <p class="muted">Signatures are tied to the guestbook’s own address, so signing in only works there.</p>
+    <p><a class="button primary" href="${esc(state.origin)}/">Open ${esc(state.origin)}</a></p></section>`;
+}
+
 function renderHome(state, flash = '') {
+  const here = state.origin && location.origin === state.origin;
   app.innerHTML = `${flash ? `<p class="flash">${flash}</p>` : ''}
-    ${state.user ? composer(state.user) : signInForm(state)}
+    ${!here ? elsewhere(state) : state.user ? composer(state.user) : signInForm(state)}
     <section><h2 class="list-head">Signatures</h2>${messageList(state.messages)}</section>`;
 
   const signIn = document.getElementById('sign-in');

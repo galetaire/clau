@@ -8,31 +8,38 @@
 // It's also a test bench: each sign-in can ask for version 1 or version 0 and
 // require DNSSEC, and /debug shows what the last sign-in sent, received and
 // checked. Node's standard library only; the verifier is Clau's lib/auth.js.
+//
+// Two listeners:
+// - PORT: the guestbook, for Castell (or any HTTPS proxy) to publish at its name;
+// - GUESTBOOK_ADMIN_PORT, if set: the setup page, behind the Umbrel login,
+//   where you set that name and the resolver, and delete messages.
 const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
 
-// Clau's verifier and DNS client: copied next to this file in the image,
-// read from the repository when run from a checkout
+// Clau's verifier, DNS client and Umbrel source check: copied next to this
+// file in the image, read from the repository when run from a checkout
 const LIB = fs.existsSync(path.join(__dirname, 'lib', 'auth.js')) ? path.join(__dirname, 'lib') : path.join(__dirname, '..', '..', 'docker', 'web', 'lib');
 const auth = require(path.join(LIB, 'auth.js'));
 const dns = require(path.join(LIB, 'dns.js'));
+const {isTrustedSource} = require(path.join(LIB, 'source.js'));
 
 const PORT = Number(process.env.PORT || 4800);
-// The address people open the guestbook at: what version 1 signatures are bound to
-const ORIGIN = new URL(process.env.GUESTBOOK_ORIGIN || `http://guestbook.localhost:${PORT}`).origin;
-const RESOLVER = process.env.GUESTBOOK_RESOLVER || 'host.docker.internal:5300';
+const ADMIN_PORT = Number(process.env.GUESTBOOK_ADMIN_PORT || 0);
+// The port the guestbook has on the host (shown in the setup page; part of *.localhost origins)
+const HOST_PORT = Number(process.env.GUESTBOOK_HOST_PORT || PORT);
 const DATA = process.env.GUESTBOOK_DATA || path.join(__dirname, '.dev-data');
+const SETTINGS_FILE = path.join(DATA, 'settings.json');
 const MESSAGES_FILE = path.join(DATA, 'messages.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const SECURE = ORIGIN.startsWith('https:');
 
 const SIGN_IN_TTL = 10 * 60 * 1000;
 const SESSION_TTL = 7 * 24 * 60 * 60 * 1000;
 const MAX_MESSAGES = 500;
 const MAX_TEXT = 280;
 const MAX_BODY = 64 * 1024;
+const HOST_RE = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 // How a sign-in is asked for: what the request says, and what the site accepts
 const MODES = {
@@ -48,28 +55,45 @@ class HttpError extends Error {
   }
 }
 
+// ---------- settings ----------
+
+const readJson = (file, fallback) => {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (e) {
+    return fallback;
+  }
+};
+function writeJson(file, value) {
+  fs.mkdirSync(DATA, {recursive: true});
+  fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 1));
+  fs.renameSync(`${file}.tmp`, file);
+}
+
+const DEFAULTS = {
+  // Where people open the guestbook, e.g. guestbook.galetaire
+  hostname: process.env.GUESTBOOK_HOSTNAME || '',
+  // A DNSSEC-validating Handshake resolver: Dit's DNS port on the Umbrel by default
+  resolver: process.env.GUESTBOOK_RESOLVER || 'host.docker.internal:5300',
+};
+let settings = {...DEFAULTS, ...readJson(SETTINGS_FILE, {})};
+
+// The guestbook's origin, which version 1 signatures are bound to: https://<hostname>,
+// or for local testing at a *.localhost name (browsers treat it as secure), plain HTTP
+function origin() {
+  const host = settings.hostname;
+  if (!host) return '';
+  return /(^|\.)localhost$/.test(host) ? `http://${host}:${HOST_PORT}` : `https://${host}`;
+}
+
 // ---------- state ----------
 
 // Sign-ins in progress, sessions and recent attempts live in memory: a restart
 // signs everyone out. Messages are kept in DATA/messages.json.
-const signIns = new Map(); // id -> {name, challenge, mode, requireDnssec, attempt, expires}
+const signIns = new Map(); // id -> {name, challenge, origin, mode, requireDnssec, attempt, expires}
 const sessions = new Map(); // id -> {name, keyId, version, dnssec, userVerified, expires}
 const attempts = new Map(); // id -> what /debug shows
-
-function loadMessages() {
-  try {
-    return JSON.parse(fs.readFileSync(MESSAGES_FILE, 'utf8'));
-  } catch (e) {
-    return [];
-  }
-}
-let messages = loadMessages();
-
-function saveMessages() {
-  fs.mkdirSync(DATA, {recursive: true});
-  fs.writeFileSync(`${MESSAGES_FILE}.tmp`, JSON.stringify(messages, null, 1));
-  fs.renameSync(`${MESSAGES_FILE}.tmp`, MESSAGES_FILE);
-}
+let messages = readJson(MESSAGES_FILE, []);
 
 function sweep() {
   const now = Date.now();
@@ -90,7 +114,7 @@ function lookupFor(attempt) {
     const entry = {name, values: [], authenticated: false};
     attempt.lookups.push(entry);
     try {
-      const response = await dns.query(RESOLVER, name, 'TXT');
+      const response = await dns.query(settings.resolver, name, 'TXT');
       entry.values = response.answers.map(a => a.value);
       entry.authenticated = response.authenticated;
       entry.rcode = response.rcode;
@@ -106,10 +130,12 @@ function lookupFor(attempt) {
 
 async function startSignIn(body, req, res) {
   sweep();
+  const site = origin();
+  if (!site) throw new HttpError(503, 'This guestbook isn’t set up yet.');
   const mode = MODES[body.mode] ? body.mode : 'v1';
   const attempt = {
     id: newId(), at: new Date().toISOString(), expires: Date.now() + SIGN_IN_TTL * 3,
-    origin: ORIGIN, mode, modeLabel: MODES[mode].label, requireDnssec: body.requireDnssec === true,
+    origin: site, mode, modeLabel: MODES[mode].label, requireDnssec: body.requireDnssec === true,
     name: String(body.name || '').trim().toLowerCase(), lookups: [],
   };
   attempts.set(attempt.id, attempt);
@@ -117,7 +143,7 @@ async function startSignIn(body, req, res) {
   let request;
   try {
     request = await auth.newRequest({
-      name: body.name, callbackUrl: `${ORIGIN}/callback`, lookupTxt: lookupFor(attempt), version: MODES[mode].version,
+      name: body.name, callbackUrl: `${site}/callback`, lookupTxt: lookupFor(attempt), version: MODES[mode].version,
     });
   } catch (e) {
     attempt.result = {ok: false, reason: e.message};
@@ -125,7 +151,7 @@ async function startSignIn(body, req, res) {
   }
   Object.assign(attempt, {name: request.name, challenge: request.challenge, idManager: request.idManager, requestUrl: request.url});
   const id = newId();
-  signIns.set(id, {name: request.name, challenge: request.challenge, mode, requireDnssec: attempt.requireDnssec, attempt: attempt.id, expires: Date.now() + SIGN_IN_TTL});
+  signIns.set(id, {name: request.name, challenge: request.challenge, origin: site, mode, requireDnssec: attempt.requireDnssec, attempt: attempt.id, expires: Date.now() + SIGN_IN_TTL});
   setCookie(res, 'gb_signin', id, SIGN_IN_TTL);
   return {url: request.url};
 }
@@ -146,7 +172,7 @@ async function finishSignIn(body, req, res) {
   let result;
   try {
     result = await auth.verifyResponse(fragment, {
-      challenge: signIn.challenge, origin: ORIGIN, name: signIn.name, lookupTxt: lookupFor(attempt),
+      challenge: signIn.challenge, origin: signIn.origin, name: signIn.name, lookupTxt: lookupFor(attempt),
       allowV0: MODES[signIn.mode].allowV0, requireDnssec: signIn.requireDnssec,
     });
   } catch (e) {
@@ -175,10 +201,11 @@ function describeResponse(fragment, attempt) {
       const bytes = key => Buffer.from(String(res[key] || ''), 'base64url');
       const clientData = JSON.parse(bytes('clientDataJSON').toString('utf8'));
       const name = String(res.name || '').toLowerCase();
+      const fields = {name, origin: attempt.origin, challenge: attempt.challenge, time: res.time};
       return {
         version: 1, name, time: res.time, keyId: res.keyId, clientData, ...flags(bytes('authenticatorData')),
-        signedText: auth.v1Binding({name, origin: ORIGIN, challenge: attempt.challenge, time: res.time}),
-        expectedChallenge: Buffer.from(auth.v1Challenge({name, origin: ORIGIN, challenge: attempt.challenge, time: res.time})).toString('base64url'),
+        signedText: auth.v1Binding(fields),
+        expectedChallenge: Buffer.from(auth.v1Challenge(fields)).toString('base64url'),
       };
     }
     const res = auth.parseResponse(text);
@@ -204,7 +231,8 @@ function currentSession(req) {
 function state(body, req) {
   const session = currentSession(req);
   return {
-    origin: ORIGIN, resolver: RESOLVER, modes: Object.fromEntries(Object.entries(MODES).map(([k, m]) => [k, m.label])),
+    origin: origin(), resolver: settings.resolver,
+    modes: Object.fromEntries(Object.entries(MODES).map(([k, m]) => [k, m.label])),
     user: session ? publicUser(session) : null,
     messages: messages.slice(-100).reverse(),
   };
@@ -221,7 +249,7 @@ function postMessage(body, req) {
     text, at: new Date().toISOString(),
   });
   messages = messages.slice(-MAX_MESSAGES);
-  saveMessages();
+  writeJson(MESSAGES_FILE, messages);
   return state(body, req);
 }
 
@@ -238,6 +266,35 @@ function lastAttempt(body, req) {
   return {attempt: rest};
 }
 
+// ---------- setup (admin) ----------
+
+const settingsView = () => ({...settings, origin: origin(), hostPort: HOST_PORT, messages: [...messages].reverse()});
+
+function saveSettings(body) {
+  const hostname = String(body.hostname ?? settings.hostname).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/.]+$/, '');
+  if (hostname && !HOST_RE.test(hostname)) throw new HttpError(400, 'Enter a name under one of yours, such as guestbook.galetaire, without https://.');
+  const resolver = String(body.resolver ?? settings.resolver).trim();
+  try {
+    if (!/^https:\/\//i.test(resolver)) dns.parseServer(resolver);
+  } catch (e) {
+    throw new HttpError(400, 'Enter the resolver as host:port (e.g. host.docker.internal:5300) or an https:// DNS-over-HTTPS URL.');
+  }
+  if (hostname !== settings.hostname) {
+    // Sessions and sign-ins belong to the old address
+    signIns.clear();
+    sessions.clear();
+  }
+  settings = {hostname, resolver};
+  writeJson(SETTINGS_FILE, settings);
+  return settingsView();
+}
+
+function deleteMessage(body) {
+  messages = messages.filter(m => m.id !== String(body.id || ''));
+  writeJson(MESSAGES_FILE, messages);
+  return settingsView();
+}
+
 // ---------- HTTP ----------
 
 function cookies(req) {
@@ -251,12 +308,13 @@ function cookies(req) {
 
 function setCookie(res, name, value, maxAge) {
   // Lax: the cookie comes along when the ID manager sends you back to /callback
-  const cookie = `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(maxAge / 1000)}${SECURE ? '; Secure' : ''}`;
+  const secure = origin().startsWith('https:') ? '; Secure' : '';
+  const cookie = `${name}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(maxAge / 1000)}${secure}`;
   res.setHeader('Set-Cookie', [...[].concat(res.getHeader('Set-Cookie') || []), cookie]);
 }
 const clearCookie = (res, name) => setCookie(res, name, '', 0);
 
-function readJson(req) {
+function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -285,22 +343,47 @@ const HEADERS = {
 };
 const TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml'};
 
-function send(res, status, body) {
-  res.writeHead(status, {...HEADERS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store'});
-  res.end(JSON.stringify(body));
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(status, {...HEADERS, 'Content-Type': type, 'Cache-Control': 'no-store'});
+  res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
 }
 
 function sendFile(res, file) {
   const full = path.join(PUBLIC_DIR, file);
-  if (!full.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(full)) {
-    res.writeHead(404, {...HEADERS, 'Content-Type': 'text/plain'});
-    return res.end('Not found');
+  if (!full.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
   }
   res.writeHead(200, {...HEADERS, 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache'});
   fs.createReadStream(full).pipe(res);
 }
 
-const ROUTES = {
+function handler(routes, pages, {trusted}) {
+  return async (req, res) => {
+    try {
+      if (trusted && !(await isTrustedSource(req.socket.remoteAddress))) {
+        return send(res, 403, 'Open the guestbook’s setup from your Umbrel.', 'text/plain; charset=utf-8');
+      }
+      const url = new URL(req.url, 'http://localhost');
+      const route = routes[`${req.method} ${url.pathname}`];
+      if (route) {
+        // A custom header: other sites can't send it without CORS, which this server never allows
+        if (req.method !== 'GET' && req.headers['x-guestbook'] !== '1') throw new HttpError(403, 'Missing X-Guestbook header.');
+        const body = req.method === 'GET' ? {} : await readBody(req);
+        return send(res, 200, await route(body, req, res));
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, {error: 'Method not allowed.'});
+      if (pages[url.pathname]) return sendFile(res, pages[url.pathname]);
+      if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return sendFile(res, url.pathname.slice(1));
+      return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    } catch (e) {
+      const status = e.status || 500;
+      if (status === 500) console.error(e);
+      return send(res, status, {error: status === 500 ? 'Something went wrong; see the guestbook’s log.' : e.message});
+    }
+  };
+}
+
+const publicRoutes = {
   'GET /api/state': state,
   'GET /api/attempt': lastAttempt,
   'POST /api/sign-in': startSignIn,
@@ -308,29 +391,19 @@ const ROUTES = {
   'POST /api/sign-out': signOut,
   'POST /api/messages': postMessage,
 };
-const PAGES = {'/': 'index.html', '/callback': 'index.html', '/debug': 'index.html'};
+const adminRoutes = {
+  'GET /api/settings': () => settingsView(),
+  'PUT /api/settings': body => saveSettings(body),
+  'POST /api/messages/delete': body => deleteMessage(body),
+};
 
-const server = http.createServer(async (req, res) => {
-  try {
-    const url = new URL(req.url, 'http://localhost');
-    const route = ROUTES[`${req.method} ${url.pathname}`];
-    if (route) {
-      // A custom header: other sites can't send it without CORS, which this server never allows
-      if (req.method === 'POST' && req.headers['x-guestbook'] !== '1') throw new HttpError(403, 'Missing X-Guestbook header.');
-      const body = req.method === 'POST' ? await readJson(req) : {};
-      return send(res, 200, await route(body, req, res));
-    }
-    if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, {error: 'Method not allowed.'});
-    if (PAGES[url.pathname]) return sendFile(res, PAGES[url.pathname]);
-    if (/^\/assets\/[\w.-]+$/.test(url.pathname)) return sendFile(res, url.pathname.slice(1));
-    return sendFile(res, 'missing');
-  } catch (e) {
-    const status = e.status || 500;
-    if (status === 500) console.error(e);
-    return send(res, status, {error: status === 500 ? 'Something went wrong; see the guestbook’s log.' : e.message});
-  }
-});
+const pub = http.createServer(handler(publicRoutes, {'/': 'index.html', '/callback': 'index.html', '/debug': 'index.html'}, {trusted: false}));
+pub.listen(PORT, () => console.log(`Guestbook on port ${PORT} (host port ${HOST_PORT}), at ${origin() || 'no address yet'}, resolver ${settings.resolver}`));
 
-server.listen(PORT, () => console.log(`Guestbook on port ${PORT}, for ${ORIGIN}, resolver ${RESOLVER}`));
+let admin = null;
+if (ADMIN_PORT) {
+  admin = http.createServer(handler(adminRoutes, {'/': 'setup.html'}, {trusted: true}));
+  admin.listen(ADMIN_PORT, () => console.log(`Guestbook setup on port ${ADMIN_PORT}`));
+}
 
-module.exports = {server};
+module.exports = {pub, admin};

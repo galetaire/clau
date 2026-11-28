@@ -1,5 +1,6 @@
-# Run next to Dit on an Umbrel (or anywhere with a Handshake resolver), then
-# publish port 4800 over HTTPS at GUESTBOOK_ORIGIN's name, e.g. with Castell.
+# Outside Umbrel: run it next to a Handshake resolver, set its address at
+# http://localhost:4751, then publish port 4752 over HTTPS at that address.
+# (On Umbrel, install "Handshake guestbook" from the Clau app store instead.)
 services:
   guestbook:
     build:
@@ -7,13 +8,13 @@ services:
       dockerfile: examples/guestbook/Dockerfile
     restart: on-failure
     environment:
-      # Where people open the guestbook: version 1 signatures are bound to it
-      - GUESTBOOK_ORIGIN=https://guestbook.galetaire
-      # A DNSSEC-validating Handshake resolver: Dit's DNS port on the Umbrel
+      # A DNSSEC-validating Handshake resolver, e.g. Dit's DNS port
       - GUESTBOOK_RESOLVER=host.docker.internal:5300
+      - GUESTBOOK_HOST_PORT=4752
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "4800:4800"
+      - "127.0.0.1:4751:3000"
+      - "4752:3001"
     volumes:
       - ./data:/data
