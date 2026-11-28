@@ -1,3 +1,5 @@
 # Shell scripts run inside Linux containers: keep Unix line endings on Windows checkouts
 *.sh text eol=lf
 Dockerfile text eol=lf
+# Test vectors are checked by their SHA-256: keep them byte for byte
+docker/web/test/support/nip44.vectors.json -text
