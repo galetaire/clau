@@ -1,0 +1,49 @@
+name: Publish hns-login to npm
+
+# Push a tag such as hns-login-v0.2.0 (matching packages/hns-login/package.json)
+# to test and publish that version. npm trusts this workflow through trusted
+# publishing (OIDC): no npm token is stored on GitHub, and npm adds provenance
+# linking the package to this repository and commit.
+on:
+  push:
+    tags: ["hns-login-v*"]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Trusted publishing needs npm 11.5.1 or later
+      - run: npm install -g npm@^11.5.1
+
+      - name: Check the tag matches the package version
+        working-directory: packages/hns-login
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME}" != "hns-login-v${VERSION}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} doesn't match package.json version ${VERSION} (expected hns-login-v${VERSION})"
+            exit 1
+          fi
+
+      # The verifier lives in Clau: run its tests too
+      - name: Test Clau's verifier
+        working-directory: docker/web
+        run: npm test
+
+      - name: Test the package
+        working-directory: packages/hns-login
+        run: npm test
+
+      - name: Publish
+        working-directory: packages/hns-login
+        run: npm publish --access public

@@ -143,3 +143,16 @@ testing: set the hostname to `id.localhost` (Clau then uses
 Environment variables: `PORT`, `CLAU_PUBLIC_PORT`, `CLAU_HOST_PORT`,
 `CLAU_DATA`, `CLAU_RESOLVER`, `CLAU_PROXY_HOST`, `CLAU_TRUSTED_IPS`,
 `CLAU_ALLOW_ANY_SOURCE`.
+
+### Releasing hns-login
+
+The npm package (`packages/hns-login`) is Clau's `docker/web/lib/auth.js` and
+`dns.js`. To release a change to them:
+
+1. Bump `version` in `packages/hns-login/package.json` and commit.
+2. Tag that commit `hns-login-v<version>` and push the tag:
+   `git tag hns-login-v0.2.0 && git push origin hns-login-v0.2.0`.
+
+The *Publish hns-login to npm* workflow then runs Clau's and the package's
+tests and publishes, authenticated by npm's trusted publishing (no token is
+stored on GitHub).
