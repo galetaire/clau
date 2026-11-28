@@ -1,0 +1,13 @@
+{
+  "name": "handshake-guestbook",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A guestbook you sign with your Handshake name: a Login with Handshake test site",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

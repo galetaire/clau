@@ -91,13 +91,15 @@ function requestUrl({idManagerUrl, name, challenge, callbackUrl, version = 1}) {
 
 // Starts a sign-in: finds the name's ID manager and makes a challenge.
 // The site keeps {name, challenge} (e.g. in its session) to verify the response.
-async function newRequest({name, callbackUrl, lookupTxt}) {
+// version 0 leaves out v=1, to test how a site on the original library behaves.
+async function newRequest({name, callbackUrl, lookupTxt, version = 1}) {
   name = String(name || '').trim().toLowerCase().replace(/\.$/, '');
   if (!NAME_RE.test(name)) throw new Error('not a Handshake name');
   const manager = await idManager(name, txtLookup(lookupTxt));
   if (manager.error) throw new Error(manager.error);
-  const challenge = crypto.randomBytes(24).toString('base64url');
-  return {name, challenge, url: requestUrl({idManagerUrl: manager.origin, name, challenge, callbackUrl})};
+  // Hex: ID managers on the original library fail on some base64 challenges (README)
+  const challenge = crypto.randomBytes(24).toString('hex');
+  return {name, challenge, idManager: manager.origin, url: requestUrl({idManagerUrl: manager.origin, name, challenge, callbackUrl, version})};
 }
 
 // ---------- shared checks ----------

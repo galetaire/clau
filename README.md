@@ -93,6 +93,10 @@ the assertion type, the name's own ID manager (origin and RP ID), user
 presence, and the challenge in its proper base64url form. Castell or Finestra
 can use it to add "Sign in with your Handshake name".
 
+[`examples/guestbook`](examples/guestbook) is a complete site built on it: a
+guestbook you sign with your Handshake name, with a page that shows each step
+of the last sign-in. It's the easiest way to try Clau from another site.
+
 ## Known limits
 
 - **Version 0 sites read one passkey.** Every device using the same ID manager
