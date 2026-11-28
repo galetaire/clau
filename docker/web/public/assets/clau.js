@@ -86,14 +86,41 @@ const Clau = (() => {
     </div>`;
   }
 
+  // navigator.clipboard only exists on HTTPS pages, and the setup page is
+  // plain HTTP behind the Umbrel login: there, copy through a hidden textarea.
+  function copyText(text) {
+    if (window.isSecureContext && navigator.clipboard) return navigator.clipboard.writeText(text);
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.cssText = 'position: fixed; top: 0; left: 0; opacity: 0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok ? Promise.resolve() : Promise.reject(new Error('copy refused'));
+  }
+
+  // If copying fails anyway, select the text next to the button for a manual copy
+  function selectNear(button) {
+    const code = button.parentElement && button.parentElement.querySelector('code');
+    if (!code) return;
+    const range = document.createRange();
+    range.selectNodeContents(code);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   function bindCopy(root) {
     for (const button of root.querySelectorAll('[data-copy]')) {
       button.onclick = async () => {
         try {
-          await navigator.clipboard.writeText(button.dataset.copy);
+          await copyText(button.dataset.copy);
           button.textContent = 'Copied';
         } catch (e) {
-          button.textContent = 'Select and copy';
+          selectNear(button);
+          button.textContent = 'Press Ctrl+C';
         }
         setTimeout(() => (button.textContent = 'Copy'), 1500);
       };
