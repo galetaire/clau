@@ -1,0 +1,240 @@
+'use strict';
+
+// Clau: a self-hosted Handshake ID manager. Two listeners:
+// - ADMIN_PORT, behind the Umbrel login (app_proxy): the setup page.
+// - PUBLIC_PORT, published on the Umbrel for Castell to serve over HTTPS at
+//   your ID manager's name: the sign-in pages, a read-only lookup of the
+//   records they need, and the result page of a test sign-in.
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+const auth = require('./lib/auth');
+const dns = require('./lib/dns');
+const settings = require('./lib/settings');
+const {isTrustedSource} = require('./lib/source');
+
+const ADMIN_PORT = Number(process.env.PORT || 3000);
+const PUBLIC_PORT = Number(process.env.CLAU_PUBLIC_PORT || 3001);
+const HOST_PORT = Number(process.env.CLAU_HOST_PORT || 4750);
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const MAX_BODY = 64 * 1024;
+const TEST_TTL = 10 * 60 * 1000;
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+// ---------- DNS ----------
+
+// TXT values at a name, through the configured Handshake resolver
+async function lookupTxt(name) {
+  const response = await dns.query(settings.load().resolver, name, 'TXT');
+  return response.answers.map(answer => answer.value);
+}
+
+// What the sign-in pages may look up: _idmanager and _auth records only, so the
+// public port isn't a general DNS service.
+const PUBLIC_NAME_RE = /^(_idmanager|[0-9a-f]{16}\._auth)\.[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
+
+async function publicLookup(name) {
+  name = String(name || '').toLowerCase().replace(/\.$/, '');
+  if (!PUBLIC_NAME_RE.test(name)) throw new HttpError(400, 'Only _idmanager and _auth records can be looked up here.');
+  try {
+    const response = await dns.query(settings.load().resolver, name, 'TXT');
+    return {name, rcode: response.rcode, authenticated: response.authenticated, values: response.answers.map(a => a.value)};
+  } catch (e) {
+    throw new HttpError(502, `The Handshake resolver didn't answer (${e.message}).`);
+  }
+}
+
+// ---------- test sign-ins ----------
+
+// id -> {challenge, name, expires}; single use
+const tests = new Map();
+
+function startTest(body) {
+  const {hostname} = settings.load();
+  if (!hostname) throw new HttpError(400, 'Set the hostname of your ID manager first.');
+  const name = String(body.name || '').trim().toLowerCase().replace(/\/$/, '');
+  if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  for (const [id, test] of tests) if (test.expires < Date.now()) tests.delete(id);
+  const id = crypto.randomBytes(12).toString('hex');
+  const challenge = crypto.randomBytes(24).toString('hex');
+  tests.set(id, {challenge, name, expires: Date.now() + TEST_TTL});
+  const b64 = text => Buffer.from(text, 'latin1').toString('base64');
+  // Exactly what a site using handshake-login sends (generateRequestUrl)
+  const callbackUrl = `https://${hostname}/check?t=${id}`;
+  return {url: `https://${hostname}/#/login?state=${b64(challenge)}&id=${b64(name)}&callbackUrl=${b64(callbackUrl)}`};
+}
+
+async function finishTest(body) {
+  const test = tests.get(String(body.t || ''));
+  if (!test || test.expires < Date.now()) throw new HttpError(404, 'This test has expired. Start a new one from Clau\'s setup page.');
+  tests.delete(String(body.t));
+  const result = await auth.verifyResponse(String(body.response || ''), {challenge: test.challenge, lookupTxt});
+  if (result.ok && result.name !== test.name) return {ok: false, reason: `signed in as ${result.name}, not ${test.name}`};
+  return result;
+}
+
+// ---------- admin ----------
+
+function settingsView() {
+  const current = settings.load();
+  return {
+    ...current,
+    hostPort: HOST_PORT,
+    idManagerRecord: current.hostname ? auth.idManagerRecord(`https://${current.hostname}`) : '',
+  };
+}
+
+function saveSettings(body) {
+  const current = settings.load();
+  const hostname = String(body.hostname ?? current.hostname).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/.]+$/, '');
+  if (hostname && !settings.HOST_RE.test(hostname)) throw new HttpError(400, 'Enter a hostname such as id.galetaire, without https://.');
+  if (hostname && !hostname.includes('.')) {
+    throw new HttpError(400, 'Use a name under your name, such as id.galetaire: browsers may refuse passkeys for a bare top-level name.');
+  }
+  const resolver = String(body.resolver ?? current.resolver).trim();
+  try {
+    if (!/^https:\/\//i.test(resolver)) dns.parseServer(resolver);
+  } catch (e) {
+    throw new HttpError(400, 'Enter the resolver as host:port (e.g. host.docker.internal:5300) or an https:// DNS-over-HTTPS URL.');
+  }
+  settings.save({...current, hostname, resolver});
+  return settingsView();
+}
+
+// The records a name needs for this ID manager, and what the resolver sees
+async function checkName(body) {
+  const {hostname} = settings.load();
+  if (!hostname) throw new HttpError(400, 'Set the hostname of your ID manager first.');
+  const name = String(body.name || '').trim().toLowerCase().replace(/\/$/, '');
+  if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  const wanted = auth.idManagerRecord(`https://${hostname}`);
+  const owner = auth.authOwner(name, hostname);
+  const look = async query => {
+    try {
+      const response = await dns.query(settings.load().resolver, query, 'TXT');
+      return {values: response.answers.map(a => a.value), authenticated: response.authenticated, rcode: response.rcode};
+    } catch (e) {
+      return {error: e.message};
+    }
+  };
+  const [manager, device] = await Promise.all([look(`_idmanager.${name}`), look(owner)]);
+  const managerRecords = (manager.values || []).map(auth.parseRecord).filter(r => r.v === '0');
+  return {
+    name,
+    idManager: {
+      owner: `_idmanager.${name}`, relativeOwner: '_idmanager', value: wanted, ...manager,
+      status: manager.error ? 'error'
+        : managerRecords.some(r => r.url && r.url.replace(/\/+$/, '') === `https://${hostname}`) ? 'ok'
+        : managerRecords.length ? 'other' : 'missing',
+    },
+    devices: {
+      owner, relativeOwner: owner.slice(0, -(name.length + 1)), ...device,
+      count: (device.values || []).filter(v => auth.parseRecord(v).v === '0').length,
+    },
+  };
+}
+
+// ---------- HTTP plumbing ----------
+
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > MAX_BODY) {
+        reject(new HttpError(413, 'Request too large.'));
+        req.destroy();
+      } else chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!size) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch (e) {
+        reject(new HttpError(400, 'Invalid JSON.'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const SECURITY_HEADERS = {
+  'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+};
+
+function send(res, status, body, type = 'application/json; charset=utf-8') {
+  res.writeHead(status, {...SECURITY_HEADERS, 'Content-Type': type, 'Cache-Control': 'no-store'});
+  res.end(type.startsWith('application/json') ? JSON.stringify(body) : body);
+}
+
+function sendFile(res, file) {
+  const full = path.join(PUBLIC_DIR, file);
+  if (!full.startsWith(PUBLIC_DIR + path.sep) || !fs.existsSync(full) || !fs.statSync(full).isFile()) {
+    return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+  }
+  res.writeHead(200, {...SECURITY_HEADERS, 'Content-Type': TYPES[path.extname(full)] || 'application/octet-stream', 'Cache-Control': 'no-cache'});
+  fs.createReadStream(full).pipe(res);
+}
+
+function handler(routes, pages, {trusted}) {
+  return async (req, res) => {
+    try {
+      if (trusted && !(await isTrustedSource(req.socket.remoteAddress))) {
+        return send(res, 403, 'Open Clau from your Umbrel.', 'text/plain; charset=utf-8');
+      }
+      const url = new URL(req.url, 'http://localhost');
+      const route = routes[`${req.method} ${url.pathname}`];
+      if (route) {
+        // Changes need a custom header, so other sites open in the browser can't make them
+        if (req.method !== 'GET' && trusted && req.headers['x-clau'] !== '1') throw new HttpError(403, 'Missing X-Clau header.');
+        const body = req.method === 'GET' ? Object.fromEntries(url.searchParams) : await readJson(req);
+        return send(res, 200, await route(body));
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, {error: 'Method not allowed.'});
+      if (pages[url.pathname]) return sendFile(res, pages[url.pathname]);
+      if (/^\/(assets\/[\w.-]+)$/.test(url.pathname)) return sendFile(res, url.pathname.slice(1));
+      return send(res, 404, 'Not found', 'text/plain; charset=utf-8');
+    } catch (e) {
+      const status = e.status || 500;
+      if (status === 500) console.error(e);
+      return send(res, status, {error: status === 500 ? 'Something went wrong in Clau; see its log.' : e.message});
+    }
+  };
+}
+
+const adminRoutes = {
+  'GET /api/settings': () => settingsView(),
+  'PUT /api/settings': body => saveSettings(body),
+  'POST /api/check': body => checkName(body),
+  'POST /api/test': body => startTest(body),
+};
+const publicRoutes = {
+  'GET /api/info': () => ({hostname: settings.load().hostname}),
+  'GET /api/txt': body => publicLookup(body.name),
+  'POST /api/test/verify': body => finishTest(body),
+};
+
+const admin = http.createServer(handler(adminRoutes, {'/': 'setup.html'}, {trusted: true}));
+const pub = http.createServer(handler(publicRoutes, {'/': 'login.html', '/check': 'login.html'}, {trusted: false}));
+
+admin.listen(ADMIN_PORT, () => console.log(`Clau setup on port ${ADMIN_PORT}`));
+pub.listen(PUBLIC_PORT, () => console.log(`Clau sign-in pages on port ${PUBLIC_PORT} (host port ${HOST_PORT})`));
+
+module.exports = {admin, pub};

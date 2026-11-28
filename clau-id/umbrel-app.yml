@@ -1,0 +1,40 @@
+manifestVersion: 1
+id: clau-id
+name: Clau
+tagline: Sign in with your Handshake name, using a passkey
+icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
+category: networking
+version: "0.1.0"
+port: 4749
+description: >-
+  Clau is your own Handshake ID manager. Sites that support Login with
+  Handshake look up your name's _idmanager record and send you to Clau to sign
+  in; Clau asks your phone, computer or security key to sign with a passkey,
+  and the site checks the signature against the public key you published in
+  your name's DNS zone. No account, password or company in between.
+
+
+  Passkeys never leave your devices, so Clau stores nothing secret: only the
+  hostname of its sign-in pages and the resolver it uses. It speaks the
+  handshake-login protocol (version 0), so it works with sites built on that
+  library, and checks its own setup with a built-in test sign-in.
+
+
+  Clau's sign-in pages need HTTPS that your browser trusts, at a name of
+  yours such as id.galetaire: publish them with Castell (forwarding the name to
+  port 4750 of your Umbrel), and use Dit's DANE proxy or Fingertip on your
+  devices. Your records are looked up through Dit.
+developer: galetaire
+website: https://github.com/galetaire/clau
+submitter: galetaire
+submission: https://github.com/galetaire/clau
+repo: https://github.com/galetaire/clau
+support: https://github.com/galetaire/clau/issues
+gallery: []
+releaseNotes: >-
+  First version: passkey sign-in for Handshake names (handshake-login v0,
+  WebAuthn), setup checks and a test sign-in.
+dependencies: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""

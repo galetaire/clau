@@ -1,0 +1,30 @@
+version: "3.7"
+
+services:
+  app_proxy:
+    environment:
+      # The format here is: <app-id>_<docker-service-name>_1
+      APP_HOST: clau-id_web_1
+      APP_PORT: 3000
+
+  web:
+    image: ghcr.io/galetaire/clau:0.1.0
+    restart: on-failure
+    environment:
+      - TZ=Etc/UTC
+      # The setup page only accepts connections routed by Umbrel (lib/source.js).
+      # Older umbrelOS versions route through this app_proxy container.
+      - CLAU_PROXY_HOST=clau-id_app_proxy_1
+      # Dit's DNS port on this Umbrel (it listens on all the Umbrel's addresses)
+      - CLAU_RESOLVER=host.docker.internal:5300
+      # The host port below, shown in the setup page
+      - CLAU_HOST_PORT=4750
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # The sign-in pages, for Castell to serve over HTTPS at your ID manager's
+      # name (e.g. id.galetaire). The setup page stays behind the Umbrel login.
+      - "4750:3001"
+    volumes:
+      # settings.json: the sign-in hostname and the resolver
+      - ${APP_DATA_DIR}/data:/data

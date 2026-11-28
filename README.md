@@ -1,0 +1,133 @@
+# Clau
+
+**Sign in with your Handshake name, using a passkey.** Clau ("key" in Catalan)
+is a self-hosted Handshake ID manager for umbrelOS. Sites that support *Login
+with Handshake* send you to Clau; your phone, computer or security key signs
+with a passkey; the site checks the signature against the public key you
+published in your name's DNS zone. No account, password or company in between.
+
+Sibling apps: [Dit](https://github.com/galetaire/dit) (Handshake resolver and
+DANE proxy), [Castell](https://github.com/galetaire/castell) (HTTPS sites for
+Handshake names), [Finestra](https://github.com/galetaire/finestra).
+
+## How a sign-in works
+
+```
+ site (example/)                 your browser                      Clau (id.galetaire)
+ ───────────────                 ────────────                      ────────────────
+ asks for your name ──────────>
+ reads _idmanager.galetaire  ── "v=0;url=https://id.galetaire"
+ redirects you with a challenge ───────────────────────────────>  shows who is asking
+                                 passkey signs (fingerprint/PIN) <─ asks the authenticator
+ <───────────── back to the site with name, public key, signature
+ reads <prefix>._auth.galetaire ── fingerprint of your public key
+ checks key + signature ── you're signed in as galetaire
+```
+
+Clau speaks the [handshake-login](https://github.com/htools-org/handshake-login)
+protocol, version 0, WebAuthn strategy, so sites built on that library work with
+it unchanged. The records, in your name's zone at your DNS host (Handshake
+on-chain records can't hold names under yours, so these go where Castell's A
+and TLSA records go, e.g. Yeil):
+
+| Record | Value | Published |
+|---|---|---|
+| `_idmanager.<name>` TXT | `v=0;url=https://<Clau's hostname>` | once per name |
+| `<prefix>._auth.<name>` TXT | `v=0;fingerprint=<sha256 of the public key>;keyId=<credential ID>;pubKey=<SPKI>` | once per passkey |
+
+`<prefix>` is the first 16 hex characters of `sha256(<name> + <Clau's hostname>)`.
+Clau's setup page and sign-in pages give you every value to copy.
+
+## What Clau keeps
+
+Nothing secret. Passkeys stay on your devices; the public keys live in DNS.
+Clau stores only `settings.json`: the hostname of its sign-in pages and the
+resolver it asks. There's nothing to back up.
+
+## Setup
+
+1. **Install** Clau, and [Dit](https://github.com/galetaire/dit) for the
+   lookups (Clau asks Dit on port 5300 of the Umbrel; another Handshake
+   resolver works too, see the setup page).
+2. **Choose the sign-in address** in Clau's setup page: a name under yours,
+   such as `id.galetaire`. Choose it once: every passkey and record is tied to it.
+   (A bare top-level name like `galetaire` looks like a public suffix to browsers,
+   which can refuse passkeys for it.)
+3. **Publish the sign-in pages with Castell**: add the site `id.galetaire`,
+   forward it to `<your Umbrel's LAN address>:4750`, and publish the A and TLSA
+   records it gives you.
+4. **Trust DANE on your devices**: passkeys only work on HTTPS pages the
+   browser trusts. Use Dit's DANE proxy (install its CA on each device) or
+   Fingertip on a computer. `https://id.galetaire` must load with no warning.
+5. **For each name**, check it in the setup page and publish its
+   `_idmanager` record.
+6. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
+   device that will hold it, create the passkey, publish the record it shows.
+7. **Test a sign-in** from the setup page. Clau signs in the way a site would
+   and verifies the result like a strict site (see below).
+
+## Security
+
+- The setup page is behind the Umbrel login and only accepts connections
+  routed by Umbrel; changes need an `X-Clau` header. The public port (4750)
+  serves only the sign-in pages, a lookup limited to `_idmanager` and `_auth`
+  records, and the test result.
+- The sign-in page always shows **which site is asking**. Only continue if you
+  just asked that site to sign you in.
+- Passkeys require user verification (fingerprint, face or PIN), are P-256
+  (the only kind handshake-login verifies), and a second passkey on the same
+  authenticator for the same name is refused.
+- Pages can't be framed (`frame-ancestors 'none'`) and send no referrer.
+
+### Verifying sign-ins in your own apps
+
+`docker/web/lib/auth.js` has `verifyResponse()`, a stricter verifier than the
+library's. Besides the key fingerprint and the signature, it checks what the
+library leaves out: that the assertion is a sign-in (`webauthn.get`), that it
+was made at the name's own ID manager (origin and RP ID), user presence, and
+the challenge in its proper base64url form. Castell or Finestra can use it to
+add "Sign in with your Handshake name".
+
+## Known limits of protocol version 0
+
+- **One passkey per name in practice.** Every device using the same ID manager
+  gets the same `<prefix>`, so several passkeys mean several TXT records at
+  one name. Clau handles that, but the original library only reads the first
+  record a resolver returns. Use one passkey that syncs (Google Password
+  Manager, iCloud Keychain), or your phone from your computer through the
+  browser's QR code, and *replace* the record when you change device.
+- **Records are often longer than 255 characters**, the size of one TXT
+  string (it depends on the credential ID). DNS hosts usually split long values
+  for you; if yours doesn't, enter the two strings Clau shows.
+- **Signatures aren't bound to the site.** A malicious site could send you to
+  Clau with another site's challenge. Clau shows the requesting site to stop
+  that; the fix is in the protocol (below).
+- The original library compares the challenge in standard base64, while
+  browsers write it in base64url: sites using it fail on challenges whose
+  base64 contains `+` or `/`. Hex challenges usually avoid it. Not a Clau
+  issue, but worth knowing if you build a site with it.
+
+## Roadmap
+
+- **Protocol v1**: sign `origin | challenge | time` so a signature only works
+  for the site that asked; read every `_auth` record (several passkeys).
+- **Nostr**: keep a Nostr key and act as a remote signer (NIP-46) for the same
+  name, alongside the `_nostr` records Castell publishes.
+- **Sign-in for the sibling apps** with `lib/auth.js`.
+
+## Development
+
+```
+cd docker/web
+npm test                                        # unit tests, no dependencies
+node test/support/fake-dns.js 5399 records.json # a stand-in resolver (TXT from a JSON file)
+CLAU_RESOLVER=127.0.0.1:5399 node server.js     # setup on :3000, sign-in pages on :3001
+```
+
+Chrome treats `http://id.localhost:3001` as secure, so passkeys work there for
+testing: set the hostname to `id.localhost` and publish
+`_idmanager.<name>` as `v=0;url=http://id.localhost:3001` in `records.json`.
+
+Environment variables: `PORT`, `CLAU_PUBLIC_PORT`, `CLAU_HOST_PORT`,
+`CLAU_DATA`, `CLAU_RESOLVER`, `CLAU_PROXY_HOST`, `CLAU_TRUSTED_IPS`,
+`CLAU_ALLOW_ANY_SOURCE`.

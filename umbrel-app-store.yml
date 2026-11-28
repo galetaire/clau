@@ -1,0 +1,2 @@
+id: "clau" # Prefix for every app in this store (a-z and dashes only).
+name: "Clau" # Shows up in umbrelOS as "Clau App Store".
