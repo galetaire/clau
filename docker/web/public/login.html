@@ -7,10 +7,13 @@
   <title>Handshake ID</title>
   <link rel="icon" href="/assets/icon.png" type="image/png">
   <link rel="stylesheet" href="/assets/style.css">
+  <!-- Before the page draws, so it doesn't flash the wrong theme -->
+  <script src="/assets/theme.js"></script>
 </head>
 <body class="login">
   <main class="card" id="app" aria-live="polite"><p class="muted">Loading…</p></main>
-  <footer>Handshake ID manager · <a href="https://github.com/galetaire/clau">Clau</a></footer>
+  <footer>Handshake ID manager · <a href="https://github.com/galetaire/clau">Clau</a>
+    <button type="button" class="theme-toggle" data-theme-toggle></button></footer>
   <script src="/assets/clau.js"></script>
   <script src="/assets/login.js"></script>
 </body>
