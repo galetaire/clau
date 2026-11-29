@@ -66,7 +66,7 @@ well: the setup page shows it.
 4. **Trust DANE on your devices**: passkeys only work on HTTPS pages the
    browser trusts. Use Dit's DANE proxy (install its CA on each device) or
    Fingertip on a computer. `https://id.galetaire` must load with no warning.
-5. **For each name**, check it in the setup page and publish its
+5. **For each name**, check it in the setup page's **Names & passkeys** section and publish its
    `_idmanager` record.
 6. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
    device that will hold it, create the passkey, publish the record it shows.
@@ -81,7 +81,7 @@ a "bunker"). The key stays on your Umbrel; apps send signing requests over
 Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
 **approved with your passkey**, the same one you use for Login with Handshake.
 
-1. In the setup page's **Nostr signer** panel, generate a key or import your
+1. In the setup page's **Nostr** section, generate a key or import your
    nsec, and set the Handshake name it belongs to.
 2. Publish the `_nostr` record it shows, `v=nostr1;pk=<hex>` (the format in
    Castell's [NOSTR-RECORD.md](https://github.com/galetaire/castell/blob/main/NOSTR-RECORD.md)).
@@ -97,7 +97,7 @@ Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
    (NIP-46's `auth_url`), if it supports that.
 
 Approved apps can sign any event and encrypt or decrypt messages until you
-remove them in the setup page, or they log out. The setup page lists them
+remove them in the setup page, or they log out. The Nostr section lists them
 with recent activity. Approvals are version 1 sign-ins at Clau's own address,
 checked against your name's `_auth` records like any other sign-in.
 

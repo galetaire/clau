@@ -1,12 +1,33 @@
 'use strict';
 
-// Clau's setup page, behind the Umbrel login. It runs over plain HTTP, so it
-// can't create passkeys itself: it links to the sign-in pages' HTTPS address.
+// Clau's setup page, behind the Umbrel login: a sidebar with four sections,
+// each at its own address (#/, #/names, #/nostr, #/settings). It runs over
+// plain HTTP, so it can't use passkeys itself: it links to the sign-in pages'
+// HTTPS address for that.
 const {esc, recordCard, bindCopy} = Clau;
 const app = document.getElementById('app');
 const api = (method, url, body) => Clau.api(method, url, body, {'X-Clau': '1'});
 let settings = null;
+let nostrState = null;
 let lastCheck = null;
+
+// The name you checked last, so the overview can show it again
+const remembered = {
+  get() {
+    try {
+      return localStorage.getItem('clau:name') || '';
+    } catch (e) {
+      return '';
+    }
+  },
+  set(name) {
+    try {
+      localStorage.setItem('clau:name', name);
+    } catch (e) {
+      // only a convenience
+    }
+  },
+};
 
 function toast(message, error = false) {
   const el = document.getElementById('toast');
@@ -20,8 +41,19 @@ function statusPill(status, text) {
   return `<span class="pill ${status}">${esc(text)}</span>`;
 }
 
+const when = iso => (iso ? new Date(iso).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : 'never');
+const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slice(-6)}` : text);
 // A credential ID, short enough to tell passkeys apart (the test result shows the same form)
 const shortId = keyId => (keyId.length > 14 ? `${keyId.slice(0, 8)}…${keyId.slice(-4)}` : keyId);
+
+function pageHead(title, intro = '') {
+  return `<header class="page-head"><h1>${esc(title)}</h1>${intro ? `<p class="muted">${intro}</p>` : ''}</header>`;
+}
+
+const needsAddress = () => `<section class="panel"><p>Set Clau’s sign-in address first, in
+  <a href="#/settings">Settings</a>. Passkeys, records and the Nostr signer all depend on it.</p></section>`;
+
+// ---------- Names & passkeys ----------
 
 const PASSKEY_PROBLEMS = {
   inconsistent: 'Its fingerprint doesn’t match its key, so sites refuse it.',
@@ -47,13 +79,20 @@ function passkeysView(devices) {
   </div>`).join('');
 }
 
+const managerPill = m => (m.error ? statusPill('fail', 'Resolver error')
+  : m.status === 'ok' ? statusPill('ok', 'Published')
+  : m.status === 'other' ? statusPill('warn', 'Points elsewhere')
+  : statusPill('todo', 'Not published yet'));
+
+const passkeysPill = devices => (devices.error ? statusPill('fail', 'Resolver error')
+  : devices.count && devices.passkeys.some(p => p.status !== 'ok')
+    ? statusPill('warn', `${devices.passkeys.filter(p => p.status === 'ok').length} of ${devices.count} valid`)
+  : devices.count ? statusPill('ok', devices.count === 1 ? '1 passkey published' : `${devices.count} passkeys published`)
+  : statusPill('todo', 'None yet'));
+
 function checkView(check) {
   if (!check) return '';
   const m = check.idManager;
-  const pill = m.error ? statusPill('fail', 'Resolver error')
-    : m.status === 'ok' ? statusPill('ok', 'Published')
-    : m.status === 'other' ? statusPill('warn', 'Points elsewhere')
-    : statusPill('todo', 'Not published yet');
   const devices = check.devices;
   return `<div class="check">
     <h3>Records for <span class="name">${esc(check.name)}</span></h3>
@@ -61,15 +100,11 @@ function checkView(check) {
       (<code>${esc(settings.resolver)}</code>) found these records but didn’t mark them as validated, so sites that
       check DNSSEC will refuse your sign-ins. Make sure Clau asks a validating resolver such as Dit, and that
       ${esc(check.name)}’s zone is signed: its DS record on-chain must match your DNS host’s key.</p>` : ''}
-    <p class="row-head"><strong>1. Where sites send you</strong> ${pill}</p>
+    <p class="row-head"><strong>1. Where sites send you</strong> ${managerPill(m)}</p>
     ${m.error ? `<p class="error">${esc(m.error)}</p>` : ''}
     ${m.status === 'other' ? `<p class="warn">The record now says <code>${esc((m.values || []).join(' '))}</code>. Replace it with the value below.</p>` : ''}
     ${recordCard({name: m.relativeOwner, value: m.value, note: `Full name: <code>${esc(m.owner)}</code>. Publish it in ${esc(check.name)}’s zone at your DNS host.`})}
-    <p class="row-head"><strong>2. Your passkey</strong> ${devices.error ? statusPill('fail', 'Resolver error')
-      : devices.count && devices.passkeys.some(p => p.status !== 'ok')
-        ? statusPill('warn', `${devices.passkeys.filter(p => p.status === 'ok').length} of ${devices.count} valid`)
-      : devices.count ? statusPill('ok', devices.count === 1 ? '1 passkey published' : `${devices.count} passkeys published`)
-      : statusPill('todo', 'None yet')}</p>
+    <p class="row-head"><strong>2. Your passkey</strong> ${passkeysPill(devices)}</p>
     <p>Create it on the device that will hold it (a phone, or a computer with a security key), at the sign-in address.
       The page gives you the record to publish at <code>${esc(devices.relativeOwner)}</code>.</p>
     ${passkeysView(devices)}
@@ -84,11 +119,58 @@ function checkView(check) {
   </div>`;
 }
 
-// ---------- Nostr signer ----------
+function namesPage() {
+  if (!settings.hostname) return pageHead('Names & passkeys') + needsAddress();
+  return `${pageHead('Names & passkeys', 'The records each Handshake name needs to sign in with Clau, its passkeys, and a test sign-in.')}
+    <section class="panel">
+      <form id="check" class="stack" novalidate>
+        <label for="name">Handshake name</label>
+        <div class="row"><input id="name" placeholder="galetaire" autocomplete="off" spellcheck="false" value="${esc(lastCheck ? lastCheck.name : remembered.get())}">
+          <button type="submit" class="primary">Check</button></div>
+      </form>
+      <div id="result">${checkView(lastCheck)}</div>
+    </section>`;
+}
 
-let nostrState = null;
-const when = iso => (iso ? new Date(iso).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : 'never');
-const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slice(-6)}` : text);
+async function checkName(name) {
+  lastCheck = await api('POST', '/api/check', {name});
+  remembered.set(lastCheck.name);
+  return lastCheck;
+}
+
+function bindNames() {
+  const check = document.getElementById('check');
+  if (check) {
+    check.onsubmit = async event => {
+      event.preventDefault();
+      const button = check.querySelector('button');
+      button.disabled = true;
+      try {
+        await checkName(document.getElementById('name').value);
+        render();
+      } catch (e) {
+        toast(e.message, true);
+      }
+      button.disabled = false;
+    };
+  }
+  for (const test of app.querySelectorAll('[data-test]')) {
+    test.onclick = async () => {
+      // Open the window first, in the click, so popup blockers allow it
+      const win = window.open('about:blank', '_blank');
+      try {
+        const {url} = await api('POST', '/api/test', {name: lastCheck.name, version: Number(test.dataset.test)});
+        if (win) win.location = url;
+        else location.href = url;
+      } catch (e) {
+        if (win) win.close();
+        toast(e.message, true);
+      }
+    };
+  }
+}
+
+// ---------- Nostr ----------
 
 function keyForms(replacing) {
   return `<div class="actions"><button type="button" class="${replacing ? '' : 'primary'}" data-nostr="generate">Generate a new key</button></div>
@@ -100,77 +182,90 @@ function keyForms(replacing) {
     </form>`;
 }
 
-function nostrPanel(n) {
-  if (!n) return '';
+// short: under the "Your name's Nostr record" heading; otherwise said in full (overview)
+const recordPill = (r, short = true) => (!r ? statusPill('todo', 'Set a name')
+  : r.error ? statusPill('fail', 'Resolver error')
+  : r.status === 'ok' ? statusPill('ok', short ? 'Published' : 'Record published')
+  : r.status === 'other' ? statusPill('warn', short ? 'Names another key' : 'Record names another key')
+  : statusPill('todo', short ? 'Not published' : 'Record not published'));
+
+const relaysPill = n => {
+  const open = n.relayStatus.filter(r => r.status === 'open').length;
+  return statusPill(open === n.relayStatus.length && open ? 'ok' : open ? 'warn' : 'fail', `${open} of ${n.relayStatus.length} relays connected`);
+};
+
+function nostrPage(n) {
+  const head = pageHead('Nostr', 'Clau keeps your Nostr key and signs for the Nostr apps you approve with your passkey (NIP-46, a “bunker”). The key never leaves this Umbrel.');
+  if (!settings.hostname) return head + needsAddress();
+  if (!n) return `${head}<section class="panel"><p class="error">Couldn’t load the signer. Reload the page.</p></section>`;
   if (!n.hasKey) {
-    return `<section class="panel" id="nostr">
-      <h2>Nostr signer</h2>
-      <p>Clau can keep your Nostr key and sign for your Nostr apps (NIP-46, a “bunker”). Each app is approved with your
-        passkey; the key never leaves this Umbrel. Clau keeps it in its data folder, so it’s in your Umbrel’s backups.</p>
+    return `${head}<div id="nostr" class="page-body"><section class="panel">
+      <h2>Add your key</h2>
+      <p>Clau keeps it in its data folder, so it’s in your Umbrel’s backups. Apps never see it: they ask Clau to sign.</p>
       ${keyForms(false)}
-    </section>`;
+    </section></div>`;
   }
   const r = n.record;
-  const recordPill = !r ? statusPill('todo', 'Set a name')
-    : r.error ? statusPill('fail', 'Resolver error')
-    : r.status === 'ok' ? statusPill('ok', 'Published')
-    : r.status === 'other' ? statusPill('warn', 'Names another key')
-    : statusPill('todo', 'Not published');
-  return `<section class="panel" id="nostr">
-    <h2>Nostr signer</h2>
-    <div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code>
-      <button type="button" class="copy" data-copy="${esc(n.npub)}">Copy</button></div></div>
+  return `${head}<div id="nostr" class="page-body">
+    <section class="panel">
+      <h2>Key</h2>
+      <div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code>
+        <button type="button" class="copy" data-copy="${esc(n.npub)}">Copy</button></div></div>
+      <form id="nostr-settings" class="stack" novalidate>
+        <label for="nostr-name">Handshake name</label>
+        <span class="hint">The name this key speaks for. You approve apps with this name’s passkey.</span>
+        <input id="nostr-name" value="${esc(n.name)}" placeholder="galetaire" autocomplete="off" spellcheck="false">
+        <label for="nostr-relays">Relays</label>
+        <span class="hint">Where apps reach the signer. One per line.</span>
+        <textarea id="nostr-relays" rows="3" spellcheck="false">${esc(n.relays.join('\n'))}</textarea>
+        <div class="actions"><button type="submit" class="primary">Save</button></div>
+      </form>
+      ${n.relayStatus.length ? `<ul class="relays">${n.relayStatus.map(relay => `<li><code>${esc(relay.url)}</code>
+        ${relay.status === 'open' ? statusPill('ok', 'Connected') : relay.status === 'connecting' ? statusPill('todo', 'Connecting')
+          : statusPill('warn', 'Retrying')}${relay.error ? ` <span class="note">${esc(relay.error)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+    </section>
 
-    <form id="nostr-settings" class="stack" novalidate>
-      <label for="nostr-name">Handshake name</label>
-      <span class="hint">The name this key speaks for. You approve apps with this name’s passkey.</span>
-      <input id="nostr-name" value="${esc(n.name)}" placeholder="galetaire" autocomplete="off" spellcheck="false">
-      <label for="nostr-relays">Relays</label>
-      <span class="hint">Where apps reach the signer. One per line.</span>
-      <textarea id="nostr-relays" rows="3" spellcheck="false">${esc(n.relays.join('\n'))}</textarea>
-      <div class="actions"><button type="submit" class="primary">Save</button></div>
-    </form>
-
-    ${n.relayStatus.length ? `<ul class="relays">${n.relayStatus.map(relay => `<li><code>${esc(relay.url)}</code>
-      ${relay.status === 'open' ? statusPill('ok', 'Connected') : relay.status === 'connecting' ? statusPill('todo', 'Connecting')
-        : statusPill('warn', 'Retrying')}${relay.error ? ` <span class="note">${esc(relay.error)}</span>` : ''}</li>`).join('')}</ul>` : ''}
-
-    ${n.name ? `<p class="row-head"><strong>Your name’s Nostr record</strong> ${recordPill}</p>
+    ${n.name ? `<section class="panel">
+      <h2 class="row-head flush">Your name’s Nostr record ${recordPill(r)}</h2>
       ${r && r.error ? `<p class="error">${esc(r.error)}</p>` : ''}
+      ${r && r.status === 'ok' ? `<p>Handshake-aware apps can check that <strong>${esc(n.name)}</strong> is this key.</p>` : ''}
       ${r && r.status === 'other' ? `<p class="warn">The record now names another key (<code>${esc(r.found.map(shortKey).join(', '))}</code>).
         Replace it with this one, or import that key instead.</p>` : ''}
       ${r && r.status !== 'ok' ? `<p>Publish it so Handshake-aware apps can check that <strong>${esc(n.name)}</strong> is this key
         (and set your profile’s NIP-05 to <code>${esc(n.name)}</code>). If you use Castell, add this npub in the site’s
         <em>Nostr identities</em> card instead: it publishes the same record and NIP-05’s nostr.json.</p>
-        ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}` : ''}` : ''}
+        ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}` : ''}
+    </section>` : ''}
 
-    <p class="row-head"><strong>Connect an app</strong></p>
-    ${n.name && n.origin ? `<p>Open <a href="${esc(n.origin)}/#/nostr" target="_blank" rel="noopener">${esc(n.origin.replace(/^https?:\/\//, ''))}/#/nostr</a>
-      on a device with your passkey, then create a <code>bunker://</code> link or paste the app’s <code>nostrconnect://</code> link.
-      Approving needs your passkey, so it happens there rather than here.</p>`
-      : '<p class="muted">Set the Handshake name above first.</p>'}
+    <section class="panel">
+      <h2 class="row-head flush">Apps ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 connected' : `${n.connections.length} connected`)}</h2>
+      ${n.name && n.origin ? `<p>To connect an app, open <a href="${esc(n.origin)}/#/nostr" target="_blank" rel="noopener">${esc(n.origin.replace(/^https?:\/\//, ''))}/#/nostr</a>
+        on a device with your passkey, then create a <code>bunker://</code> link or paste the app’s <code>nostrconnect://</code> link.
+        Approving needs your passkey, so it happens there rather than here.</p>`
+        : '<p class="muted">Set the Handshake name above first.</p>'}
+      ${n.connections.map(c => `<div class="record">
+        <div class="record-row"><span class="label">App</span><span>${esc(c.name || 'Unnamed app')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.url.replace(/^https?:\/\//, ''))}</a>` : ''}</span>
+          <button type="button" data-remove-app="${esc(c.pubkey)}">Remove</button></div>
+        <p class="note">Connected ${esc(when(c.createdAt))} through ${esc(c.how || 'a link')}${c.approvedWith ? `, approved with passkey <code>${esc(shortId(c.approvedWith))}</code>` : ''}.
+          Last used ${esc(when(c.lastUsed))}, ${esc(String(c.requests || 0))} ${c.requests === 1 ? 'request' : 'requests'}. App key <code>${esc(shortKey(c.pubkey))}</code>.</p>
+      </div>`).join('')}
+      ${n.activity.length ? `<details class="remove"><summary>Recent activity</summary><ul class="activity">${n.activity.map(a => `<li>
+        <span class="note">${esc(when(a.at))}</span> ${esc(a.app)}: <code>${esc(a.method)}</code>${a.detail ? ` ${esc(a.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
+    </section>
 
-    <p class="row-head"><strong>Connected apps</strong> ${statusPill(n.connections.length ? 'ok' : 'todo', String(n.connections.length))}</p>
-    ${n.connections.length ? n.connections.map(c => `<div class="record">
-      <div class="record-row"><span class="label">App</span><span>${esc(c.name || 'Unnamed app')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.url.replace(/^https?:\/\//, ''))}</a>` : ''}</span>
-        <button type="button" data-remove-app="${esc(c.pubkey)}">Remove</button></div>
-      <p class="note">Connected ${esc(when(c.createdAt))} through ${esc(c.how || 'a link')}${c.approvedWith ? `, approved with passkey <code>${esc(shortId(c.approvedWith))}</code>` : ''}.
-        Last used ${esc(when(c.lastUsed))}, ${esc(String(c.requests || 0))} ${c.requests === 1 ? 'request' : 'requests'}. App key <code>${esc(shortKey(c.pubkey))}</code>.</p>
-    </div>`).join('') : '<p class="muted">No apps yet.</p>'}
-
-    ${n.activity.length ? `<details class="remove"><summary>Recent activity</summary><ul class="activity">${n.activity.map(a => `<li>
-      <span class="note">${esc(when(a.at))}</span> ${esc(a.app)}: <code>${esc(a.method)}</code>${a.detail ? ` ${esc(a.detail)}` : ''}</li>`).join('')}</ul></details>` : ''}
-
-    <details class="remove">
-      <summary>Back up, replace or remove the key</summary>
+    <section class="panel">
+      <h2>Back up, replace or remove the key</h2>
       <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.</p>
       <div class="actions"><button type="button" data-nostr="export">Show the nsec</button>
         <button type="button" data-nostr="remove">Remove the key from Clau</button></div>
       <div id="nostr-export"></div>
-      <p class="note">Replacing the key disconnects every app.</p>
-      ${keyForms(true)}
-    </details>
-  </section>`;
+      <details class="remove">
+        <summary>Replace the key</summary>
+        <p class="note">Replacing the key disconnects every app.</p>
+        ${keyForms(true)}
+      </details>
+    </section>
+  </div>`;
 }
 
 async function nostrAction(request, message) {
@@ -230,9 +325,11 @@ function bindNostr() {
   }
 }
 
-function render() {
+// ---------- Settings ----------
+
+function settingsPage() {
   const s = settings;
-  app.innerHTML = `
+  return `${pageHead('Settings')}
     <section class="panel">
       <h2>Sign-in address</h2>
       <p>Sites send you to this HTTPS address to sign in. Use a name under one of yours, such as
@@ -256,71 +353,126 @@ function render() {
         <li>Make sure each device you sign in from trusts DANE sites: Dit’s DANE proxy, or Fingertip on a computer.</li>
         <li>Open <a href="https://${esc(s.hostname)}/" target="_blank" rel="noopener">https://${esc(s.hostname)}</a>. It should load without a certificate warning.</li>
       </ol>
-    </section>
+    </section>` : ''}`;
+}
 
-    <section class="panel">
-      <h2>Your names</h2>
-      <form id="check" class="stack" novalidate>
-        <label for="name">Handshake name</label>
-        <div class="row"><input id="name" placeholder="galetaire" autocomplete="off" spellcheck="false" value="${esc(lastCheck ? lastCheck.name : '')}">
-          <button type="submit" class="primary">Check</button></div>
-      </form>
-      <div id="result">${checkView(lastCheck)}</div>
-    </section>
-
-    ${nostrPanel(nostrState)}` : ''}`;
-  bindCopy(app);
-  bindNostr();
-
-  document.getElementById('settings').onsubmit = async event => {
+function bindSettings() {
+  const form = document.getElementById('settings');
+  if (!form) return;
+  form.onsubmit = async event => {
     event.preventDefault();
     const hostname = document.getElementById('hostname').value;
-    if (s.hostname && Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== s.hostname &&
+    const first = !settings.hostname;
+    if (settings.hostname && Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname &&
         !confirm('Passkeys and records made for the old address stop working. Change it anyway?')) return;
     try {
       settings = await api('PUT', '/api/settings', {hostname, resolver: document.getElementById('resolver').value});
       lastCheck = null;
       render();
-      toast('Saved.');
+      toast(first && settings.hostname ? 'Saved. Now publish the sign-in pages, then check your name.' : 'Saved.');
     } catch (e) {
       toast(e.message, true);
     }
   };
-  const check = document.getElementById('check');
-  if (check) {
-    check.onsubmit = async event => {
-      event.preventDefault();
-      const button = check.querySelector('button');
-      button.disabled = true;
-      try {
-        lastCheck = await api('POST', '/api/check', {name: document.getElementById('name').value});
-        render();
-      } catch (e) {
-        toast(e.message, true);
-      }
-      button.disabled = false;
-    };
-  }
-  for (const test of app.querySelectorAll('[data-test]')) {
-    test.onclick = async () => {
-      // Open the window first, in the click, so popup blockers allow it
-      const win = window.open('about:blank', '_blank');
-      try {
-        const {url} = await api('POST', '/api/test', {name: lastCheck.name, version: Number(test.dataset.test)});
-        if (win) win.location = url;
-        else location.href = url;
-      } catch (e) {
-        if (win) win.close();
-        toast(e.message, true);
-      }
-    };
-  }
 }
+
+// ---------- Overview ----------
+
+function overviewPage() {
+  const s = settings;
+  const n = nostrState;
+  const name = lastCheck && lastCheck.name;
+  return `${pageHead('Overview', 'Clau signs you in with your Handshake name, and signs for your Nostr apps. Both use your passkey.')}
+    <div class="tiles">
+      <a class="tile" href="#/settings">
+        <span class="tile-label">Sign-in address</span>
+        ${s.hostname ? `<strong class="name">${esc(s.hostname)}</strong>${statusPill('ok', 'Set')}`
+          : `<strong>Not set</strong>${statusPill('todo', 'Start here')}`}
+        <span class="note">Where sites send you to sign in.</span>
+      </a>
+      <a class="tile" href="#/names">
+        <span class="tile-label">Name</span>
+        ${!s.hostname ? `<strong>—</strong><span class="note">Set the sign-in address first.</span>`
+          : !name ? `<strong>No name checked yet</strong>${statusPill('todo', 'Check one')}<span class="note">Its records and passkeys.</span>`
+          : `<strong class="name">${esc(name)}</strong>
+            <span class="tile-pills">${managerPill(lastCheck.idManager)}${passkeysPill(lastCheck.devices)}
+              ${lastCheck.dnssec === 'unvalidated' ? statusPill('warn', 'No DNSSEC') : ''}</span>`}
+      </a>
+      <a class="tile" href="#/nostr">
+        <span class="tile-label">Nostr signer</span>
+        ${!n || !n.hasKey ? `<strong>Off</strong>${statusPill('todo', 'No key')}<span class="note">Keep your Nostr key here and sign with your passkey.</span>`
+          : `<strong class="name">${esc(shortKey(n.npub))}</strong>
+            <span class="tile-pills">${n.relayStatus.length ? relaysPill(n) : ''}
+              ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 app' : `${n.connections.length} apps`)}
+              ${n.name ? recordPill(n.record, false) : statusPill('todo', 'Set a name')}</span>`}
+      </a>
+    </div>`;
+}
+
+// ---------- shell ----------
+
+const PAGES = {
+  '': {nav: 'overview', title: 'Overview', html: overviewPage},
+  names: {nav: 'names', title: 'Names & passkeys', html: namesPage, bind: bindNames},
+  nostr: {nav: 'nostr', title: 'Nostr', html: () => nostrPage(nostrState), bind: bindNostr},
+  settings: {nav: 'settings', title: 'Settings', html: settingsPage, bind: bindSettings},
+};
+const currentPage = () => PAGES[location.hash.replace(/^#\/?/, '').split('?')[0]] || PAGES[''];
+
+function sideStatus() {
+  const el = document.getElementById('side-status');
+  if (!el) return;
+  const n = nostrState;
+  el.innerHTML = `<span class="dot ${settings.hostname ? 'ok' : 'todo'}"></span>
+    <span><strong>${esc(settings.hostname || 'No address yet')}</strong>
+    <span class="detail">${n && n.hasKey ? `Nostr signer on · ${n.connections.length} ${n.connections.length === 1 ? 'app' : 'apps'}` : 'Nostr signer off'}</span></span>`;
+}
+
+function render() {
+  const page = currentPage();
+  app.innerHTML = page.html();
+  document.title = `${page.title} · Clau`;
+  for (const link of document.querySelectorAll('[data-nav]')) {
+    if (link.dataset.nav === page.nav) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  sideStatus();
+  bindCopy(app);
+  if (page.bind) page.bind();
+}
+
+// Phone layout: the sidebar opens from the menu button and closes on navigation
+const side = document.getElementById('side');
+const menuButton = document.getElementById('menu-button');
+function setMenu(open) {
+  side.classList.toggle('open', open);
+  menuButton.setAttribute('aria-expanded', String(open));
+}
+menuButton.onclick = () => setMenu(!side.classList.contains('open'));
+
+window.addEventListener('hashchange', async () => {
+  setMenu(false);
+  // Fresh numbers for the overview and the signer
+  if (currentPage().nav === 'nostr' || currentPage().nav === 'overview') {
+    nostrState = await api('GET', '/api/nostr').catch(() => nostrState);
+  }
+  render();
+  window.scrollTo(0, 0);
+  app.focus({preventScroll: true});
+});
 
 (async () => {
   try {
     [settings, nostrState] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/nostr').catch(() => null)]);
+    // New install: start with the address
+    if (!settings.hostname && !location.hash) history.replaceState(null, '', '#/settings');
     render();
+    // The overview shows the name you checked last
+    const name = remembered.get();
+    if (settings.hostname && name && !lastCheck) {
+      await checkName(name).catch(() => null);
+      if (currentPage().nav === 'overview' || currentPage().nav === 'names') render();
+    }
   } catch (e) {
     app.innerHTML = `<p class="error">${esc(e.message)}</p>`;
   }

@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.3.0"
+version: "0.3.1"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -36,12 +36,13 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  Nostr signer: Clau can keep your Nostr key (generated or imported) and sign
-  for your Nostr apps over NIP-46, with each app approved by your passkey. Set
-  it up in the new Nostr signer panel, then connect apps from your sign-in
-  address's /#/nostr page with a bunker:// link or the app's nostrconnect://
-  link. The panel lists connected apps and recent activity, checks your name's
-  _nostr record, and backs up or replaces the key.
+  The setup page has a sidebar, like Castell's: Overview (your sign-in
+  address, name and Nostr signer at a glance), Names & passkeys, Nostr and
+  Settings. On a phone it opens from the menu button.
+
+
+  From 0.3.0: Clau can keep your Nostr key and sign for your Nostr apps over
+  NIP-46, with each app approved by your passkey.
 
 dependencies: []
 path: ""
