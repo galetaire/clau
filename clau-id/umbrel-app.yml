@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.3.3"
+version: "0.4.0"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -36,12 +36,14 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  A light/dark toggle, as in Castell and Dit: in the setup page's sidebar and
-  at the foot of the sign-in pages. Without a choice, Clau follows your
-  system's setting.
+  Publish your records with Arrel: if Arrel keeps your name's zone on this
+  Umbrel, pair the two (a code from Arrel, pasted in Clau's Settings) and Clau
+  puts its records there itself. The sign-in address and Nostr key go live
+  with one click; a new passkey goes to Arrel and waits for your approval
+  there.
 
 
-  From 0.3.2: the new logo and its colours. From 0.3.0 and 0.3.1: a Nostr
+  From 0.3.3: a light/dark toggle. From 0.3.2: the new logo and its colours. From 0.3.0 and 0.3.1: a Nostr
   signer (NIP-46) whose apps you approve with your passkey, and a sidebar in
   the setup page.
 

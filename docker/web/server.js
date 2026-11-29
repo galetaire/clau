@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const arrel = require('./lib/arrel');
 const auth = require('./lib/auth');
 const dns = require('./lib/dns');
 const settings = require('./lib/settings');
@@ -141,16 +142,107 @@ async function nostrView() {
       record = {owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`, error: e.message};
     }
   }
+  if (record) record.arrel = await arrelFor(status.name);
   const {activity, ...rest} = status;
   return {...rest, record, activity: activity.slice(0, 20), origin: signerOrigin()};
+}
+
+// ---------- Arrel ----------
+//
+// With Clau paired to Arrel (lib/arrel.js), the records go into the owner's
+// zone from here instead of being copied by hand. A name is published only if
+// Arrel serves it as a zone of its own (a top-level Handshake name).
+
+// What Arrel holds for a name: {paired, inArrel, records} or {paired, error}
+async function arrelFor(name) {
+  const current = settings.load();
+  if (!arrel.configured(current)) return {paired: false};
+  try {
+    const zone = (await arrel.zones(current)).zones.find(z => z.name === name);
+    return {paired: true, inArrel: !!zone, records: zone ? zone.records : []};
+  } catch (e) {
+    return {paired: true, error: e.message};
+  }
+}
+
+const arrelCall = async fn => {
+  try {
+    return await fn(settings.load());
+  } catch (e) {
+    throw e instanceof arrel.ArrelError ? new HttpError(502, e.message) : e;
+  }
+};
+
+// The setup page publishes _idmanager or _nostr: Arrel makes them live at once
+async function publishToArrel(body) {
+  const name = String(body.name || '').trim().toLowerCase();
+  const {hostname} = settings.load();
+  let owner;
+  let value;
+  if (body.record === 'idmanager') {
+    if (!hostname) throw new HttpError(400, 'Set the hostname of your ID manager first.');
+    owner = '_idmanager';
+    value = auth.idManagerRecord(publicOrigin(hostname));
+  } else if (body.record === 'nostr') {
+    const status = signer.status();
+    if (!status.pubkey || status.name !== name) throw new HttpError(400, `The Nostr signer has no key for ${name}.`);
+    owner = '_nostr';
+    value = `v=nostr1;pk=${status.pubkey}`;
+  } else {
+    throw new HttpError(400, 'Publish which record?');
+  }
+  if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  return arrelCall(current => arrel.put(current, name, owner, value));
+}
+
+// Removing a passkey from the setup page: Arrel takes it away at once
+async function removeFromArrel(body) {
+  const name = String(body.name || '').trim().toLowerCase();
+  const {hostname} = settings.load();
+  if (!hostname || !settings.HOST_RE.test(name)) throw new HttpError(400, 'Which name?');
+  const owner = auth.authOwner(name, hostname).slice(0, -(name.length + 1));
+  return arrelCall(current => arrel.remove(current, name, owner, String(body.value || '')));
+}
+
+// The public page sends a new passkey's record: Arrel keeps it pending until
+// the owner approves it there. Anyone can open that page, so this only ever
+// suggests; a few per hour at most, so it can't flood Arrel's list.
+const sentPasskeys = [];
+const PASSKEYS_PER_HOUR = 20;
+
+async function sendPasskey(body) {
+  const current = settings.load();
+  if (!arrel.configured(current) || !current.hostname) return {sent: false};
+  const name = String(body.name || '').trim().toLowerCase();
+  if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  const value = String(body.value || '');
+  const passkey = auth.inspectAuthRecord(value);
+  if (passkey.status !== 'ok' || value.length > 1000) throw new HttpError(400, 'That is not a passkey record.');
+  const now = Date.now();
+  while (sentPasskeys.length && sentPasskeys[0] < now - 3600 * 1000) sentPasskeys.shift();
+  if (sentPasskeys.length >= PASSKEYS_PER_HOUR) throw new HttpError(429, 'Too many new passkeys this hour. Publish the record by hand, or try later.');
+  const owner = auth.authOwner(name, current.hostname).slice(0, -(name.length + 1));
+  try {
+    const zone = (await arrel.zones(current)).zones.find(z => z.name === name);
+    if (!zone) return {sent: false};
+    sentPasskeys.push(now);
+    const result = await arrel.put(current, name, owner, value);
+    return {sent: true, status: result.status, code: passkey.keyId.slice(0, 8)};
+  } catch (e) {
+    // Arrel unreachable or the code refused: the page shows the record to copy instead
+    console.error(`[Clau] Arrel: ${e.message}`);
+    return {sent: false};
+  }
 }
 
 // ---------- admin ----------
 
 function settingsView() {
-  const current = settings.load();
+  const {arrel: paired, ...current} = settings.load();
   return {
     ...current,
+    // The pairing code itself stays on the server
+    arrel: {paired: !!(paired && paired.code), address: arrel.address({arrel: paired}), defaultAddress: arrel.DEFAULT_ADDRESS},
     hostPort: HOST_PORT,
     idManagerRecord: current.hostname ? auth.idManagerRecord(publicOrigin(current.hostname)) : '',
   };
@@ -169,7 +261,17 @@ function saveSettings(body) {
   } catch (e) {
     throw new HttpError(400, 'Enter the resolver as host:port (e.g. host.docker.internal:5300) or an https:// DNS-over-HTTPS URL.');
   }
-  settings.save({...current, hostname, resolver});
+  let paired = current.arrel || null;
+  if (body.arrelUnpair === true) {
+    paired = null;
+  } else if (body.arrelCode !== undefined || body.arrelAddress !== undefined) {
+    const code = String(body.arrelCode ?? '').trim() || (paired && paired.code) || '';
+    if (code && !arrel.CODE_RE.test(code)) throw new HttpError(400, 'Paste the whole code from Arrel\'s Connection page (it starts with arrel1_).');
+    const address = String(body.arrelAddress ?? '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+    if (address && !arrel.ADDRESS_RE.test(address)) throw new HttpError(400, `Enter Arrel's address as host:port, like ${arrel.DEFAULT_ADDRESS}.`);
+    paired = code ? {code, ...(address && address !== arrel.DEFAULT_ADDRESS ? {address} : {})} : null;
+  }
+  settings.save({...current, hostname, resolver, arrel: paired});
   return settingsView();
 }
 
@@ -189,7 +291,7 @@ async function checkName(body) {
       return {error: e.message};
     }
   };
-  const [manager, device] = await Promise.all([look(`_idmanager.${name}`), look(owner)]);
+  const [manager, device, inArrel] = await Promise.all([look(`_idmanager.${name}`), look(owner), arrelFor(name)]);
   const managerRecords = (manager.values || []).map(auth.parseRecord).filter(r => r.v === '0');
   const passkeys = (device.values || []).filter(v => auth.parseRecord(v).v === '0').map(auth.inspectAuthRecord);
   // Answers with records the resolver didn't validate: sites that check DNSSEC refuse them
@@ -208,6 +310,7 @@ async function checkName(body) {
       count: passkeys.length,
       passkeys,
     },
+    arrel: inArrel,
   };
 }
 
@@ -287,6 +390,17 @@ const adminRoutes = {
   'GET /api/settings': () => settingsView(),
   'PUT /api/settings': body => saveSettings(body),
   'POST /api/check': body => checkName(body),
+  'GET /api/arrel': async () => {
+    const current = settings.load();
+    if (!arrel.configured(current)) return {paired: false};
+    try {
+      return {paired: true, zones: (await arrel.zones(current)).zones.map(z => z.name)};
+    } catch (e) {
+      return {paired: true, error: e.message};
+    }
+  },
+  'POST /api/arrel/publish': body => publishToArrel(body),
+  'POST /api/arrel/remove': body => removeFromArrel(body),
   'POST /api/test': body => startTest(body),
   'GET /api/nostr': () => nostrView(),
   'PUT /api/nostr': plain(async body => {
@@ -310,6 +424,7 @@ const adminRoutes = {
 const publicRoutes = {
   'GET /api/info': () => ({hostname: settings.load().hostname}),
   'GET /api/txt': body => publicLookup(body.name),
+  'POST /api/passkeys': body => sendPasskey(body),
   'POST /api/test/verify': body => finishTest(body),
   'GET /api/nostr/info': () => signer.publicInfo(),
   'POST /api/nostr/approvals': plain(body => signer.newApproval({type: body.type, uri: body.uri})),

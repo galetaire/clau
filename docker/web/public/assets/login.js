@@ -126,12 +126,30 @@ async function showRegister(name, {onPublished, intro = ''} = {}) {
   };
 }
 
-function showPublish(name, relative, owner, record, onPublished) {
-  render(`<h1>Publish your passkey</h1>
-    <p>Add this record to <strong>${esc(name)}</strong>’s zone at your DNS host (for example Yeil), then check.</p>
-    ${recordCard({name: relative, value: recordValue(record), note: `Full name: <code>${esc(owner)}</code>`})}
-    <div class="actions"><button type="button" class="primary" id="recheck">Check again</button></div>
-    <p class="muted" id="status">DNS hosts usually publish within a few minutes.</p>`);
+async function showPublish(name, relative, owner, record, onPublished) {
+  // If Clau is paired with Arrel and Arrel keeps this name's zone, the record
+  // goes there, to wait for the owner's approval; otherwise it's copied by hand
+  let sent = {sent: false};
+  try {
+    sent = await api('POST', '/api/passkeys', {name, value: recordValue(record)});
+  } catch (e) {
+    // shown below as the record to copy
+  }
+  if (sent.sent) {
+    render(`<h1>Approve your passkey in Arrel</h1>
+      <p>Clau sent it to <strong>Arrel</strong> on your Umbrel. Open Arrel, go to <strong>${esc(name)}</strong>,
+        and approve the passkey with this code:</p>
+      <p class="code-badge">${esc(sent.code)}</p>
+      <p class="note">Only approve a passkey whose code matches the one on this screen. It goes live as soon as you do.</p>
+      <div class="actions"><button type="button" class="primary" id="recheck">Check again</button></div>
+      <p class="muted" id="status">${sent.status === 'live' ? 'Arrel already serves it.' : 'Waiting for your approval in Arrel.'}</p>`);
+  } else {
+    render(`<h1>Publish your passkey</h1>
+      <p>Add this record to <strong>${esc(name)}</strong>’s zone at your DNS host (for example Yeil), then check.</p>
+      ${recordCard({name: relative, value: recordValue(record), note: `Full name: <code>${esc(owner)}</code>`})}
+      <div class="actions"><button type="button" class="primary" id="recheck">Check again</button></div>
+      <p class="muted" id="status">DNS hosts usually publish within a few minutes.</p>`);
+  }
   document.getElementById('recheck').onclick = async event => {
     const button = event.currentTarget;
     const status = document.getElementById('status');
