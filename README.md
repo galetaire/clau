@@ -66,8 +66,9 @@ well: the setup page shows it.
 4. **Trust DANE on your devices**: passkeys only work on HTTPS pages the
    browser trusts. Use Dit's DANE proxy (install its CA on each device) or
    Fingertip on a computer. `https://id.galetaire` must load with no warning.
-5. **For each name**, check it in the setup page's **Names & passkeys** section and publish its
-   `_idmanager` record.
+5. **For each name**, add it in the setup page's **Names & passkeys** section and publish its
+   `_idmanager` record. Clau keeps the list and shows each name's status; any
+   number of names can use the same sign-in address.
 6. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
    device that will hold it, create the passkey, publish the record it shows.
 

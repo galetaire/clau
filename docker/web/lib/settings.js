@@ -13,6 +13,9 @@ const DEFAULTS = {
   hostname: '',
   // A Handshake resolver: Dit's port on the Umbrel by default
   resolver: process.env.CLAU_RESOLVER || 'host.docker.internal:5300',
+  // The Handshake names you sign in with, as listed on the setup page. Only a
+  // list to check: any name whose records point at Clau signs in, listed or not.
+  names: [],
 };
 
 const HOST_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/;

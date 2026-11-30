@@ -167,3 +167,19 @@ footer .theme-toggle:focus-visible { outline-color: var(--focus); }
 /* The short passkey code to match in Arrel */
 .code-badge { display: inline-block; margin: 4px 0 8px; padding: 10px 18px; border: 2px solid var(--border); border-radius: 10px;
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 1.6rem; font-weight: 600; letter-spacing: .08em; }
+
+/* Names & passkeys: one collapsible panel per name */
+.names { display: flex; flex-direction: column; gap: 12px; }
+details.name-item { padding: 0; }
+details.name-item > summary { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 16px 22px; cursor: pointer; list-style: none; }
+details.name-item > summary::-webkit-details-marker { display: none; }
+details.name-item > summary::before { content: '▸'; color: var(--muted); width: 1em; transition: transform .15s; }
+details.name-item[open] > summary::before { transform: rotate(90deg); }
+details.name-item > summary .name { font-weight: 600; font-size: 1.05rem; }
+details.name-item > summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 14px; }
+details.name-item > :not(summary) { margin-left: 22px; margin-right: 22px; }
+details.name-item .check { margin-top: 0; }
+details.name-item .name-actions { padding-bottom: 18px; border-top: 1px solid var(--border); padding-top: 14px; margin-top: 18px; }
+.tile-names { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.tile-names li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tile-names .name { font-weight: 600; }

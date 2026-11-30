@@ -275,6 +275,30 @@ function saveSettings(body) {
   return settingsView();
 }
 
+// The names listed on the setup page: add or remove one, returns the settings
+const MAX_NAMES = 50;
+function cleanName(body) {
+  const name = String(body.name || '').trim().toLowerCase().replace(/[/.]+$/, '');
+  if (!settings.HOST_RE.test(name)) throw new HttpError(400, 'Enter a Handshake name, like galetaire.');
+  return name;
+}
+function addName(body) {
+  const current = settings.load();
+  const name = cleanName(body);
+  const names = Array.isArray(current.names) ? current.names : [];
+  if (!names.includes(name)) {
+    if (names.length >= MAX_NAMES) throw new HttpError(400, `Up to ${MAX_NAMES} names.`);
+    settings.save({...current, names: [...names, name]});
+  }
+  return settingsView();
+}
+function removeName(body) {
+  const current = settings.load();
+  const name = cleanName(body);
+  settings.save({...current, names: (current.names || []).filter(n => n !== name)});
+  return settingsView();
+}
+
 // The records a name needs for this ID manager, and what the resolver sees
 async function checkName(body) {
   const {hostname} = settings.load();
@@ -390,6 +414,8 @@ const adminRoutes = {
   'GET /api/settings': () => settingsView(),
   'PUT /api/settings': body => saveSettings(body),
   'POST /api/check': body => checkName(body),
+  'POST /api/names': body => addName(body),
+  'POST /api/names/remove': body => removeName(body),
   'GET /api/arrel': async () => {
     const current = settings.load();
     if (!arrel.configured(current)) return {paired: false};

@@ -9,25 +9,21 @@ const app = document.getElementById('app');
 const api = (method, url, body) => Clau.api(method, url, body, {'X-Clau': '1'});
 let settings = null;
 let nostrState = null;
-let lastCheck = null;
+// Your names (settings.names, kept on the Umbrel): what the resolver sees for
+// each, and which ones are opened on Names & passkeys
+const checks = {}; // name -> /api/check result, {error}, or {loading: true}
+const opened = new Set();
 
-// The name you checked last, so the overview can show it again
-const remembered = {
-  get() {
-    try {
-      return localStorage.getItem('clau:name') || '';
-    } catch (e) {
-      return '';
-    }
-  },
-  set(name) {
-    try {
-      localStorage.setItem('clau:name', name);
-    } catch (e) {
-      // only a convenience
-    }
-  },
-};
+// Before 0.5.0 the setup page remembered one name in this browser: list it
+function legacyName() {
+  try {
+    const name = localStorage.getItem('clau:name') || '';
+    localStorage.removeItem('clau:name');
+    return name;
+  } catch (e) {
+    return '';
+  }
+}
 
 function toast(message, error = false) {
   const el = document.getElementById('toast');
@@ -92,7 +88,7 @@ async function arrelAction(button, request, message) {
   try {
     await request();
     toast(message);
-    if (lastCheck) await checkName(lastCheck.name);
+    if (button.dataset.name && checks[button.dataset.name]) await checkName(button.dataset.name);
     nostrState = await api('GET', '/api/nostr').catch(() => nostrState);
     render();
   } catch (e) {
@@ -158,7 +154,6 @@ function checkView(check) {
   const m = check.idManager;
   const devices = check.devices;
   return `<div class="check">
-    <h3>Records for <span class="name">${esc(check.name)}</span></h3>
     ${check.dnssec === 'unvalidated' ? `<p class="warn"><strong>Not validated with DNSSEC.</strong> The resolver
       (<code>${esc(settings.resolver)}</code>) found these records but didn’t mark them as validated, so sites that
       check DNSSEC will refuse your sign-ins. Make sure Clau asks a validating resolver such as Dit, and that
@@ -179,44 +174,116 @@ function checkView(check) {
     <p>Signs in the way a site would, then checks the result with the records above. Version 1 ties each
       signature to the site that asked; test version 0 too if you sign in at sites built on the original
       handshake-login library.</p>
-    <div class="actions"><button type="button" data-test="1">Test a sign-in</button>
-      <button type="button" data-test="0">Test version 0</button></div>
+    <div class="actions"><button type="button" data-test="1" data-name="${esc(check.name)}">Test a sign-in</button>
+      <button type="button" data-test="0" data-name="${esc(check.name)}">Test version 0</button></div>
   </div>`;
 }
 
+// One pill for a name: is it ready to sign in with?
+function namePill(check) {
+  if (!check || check.loading) return statusPill('todo', 'Checking…');
+  if (check.error) return statusPill('fail', 'Can’t check');
+  const m = check.idManager;
+  const d = check.devices;
+  if (m.error || d.error) return statusPill('fail', 'Resolver error');
+  if (m.status === 'other') return statusPill('warn', 'Points elsewhere');
+  const valid = (d.passkeys || []).filter(p => p.status === 'ok').length;
+  if (m.status === 'ok' && valid) {
+    return d.count > valid ? statusPill('warn', `Ready · ${d.count - valid} broken`) : statusPill('ok', valid === 1 ? 'Ready · 1 passkey' : `Ready · ${valid} passkeys`);
+  }
+  if (m.status === 'ok') return statusPill('todo', 'Needs a passkey');
+  return statusPill('todo', valid ? 'Needs its _idmanager record' : 'Not set up');
+}
+
+const names = () => (settings && Array.isArray(settings.names) ? settings.names : []);
+
 function namesPage() {
   if (!settings.hostname) return pageHead('Names & passkeys') + needsAddress();
-  return `${pageHead('Names & passkeys', 'The records each Handshake name needs to sign in with Clau, its passkeys, and a test sign-in.')}
+  const list = names();
+  return `${pageHead('Names & passkeys', 'The records each Handshake name needs to sign in with Clau, its passkeys, and a test sign-in. Every name uses the same sign-in address.')}
     <section class="panel">
-      <form id="check" class="stack" novalidate>
-        <label for="name">Handshake name</label>
-        <div class="row"><input id="name" placeholder="galetaire" autocomplete="off" spellcheck="false" value="${esc(lastCheck ? lastCheck.name : remembered.get())}">
-          <button type="submit" class="primary">Check</button></div>
+      <form id="add-name" class="stack" novalidate>
+        <label for="name">Add a name</label>
+        <div class="row"><input id="name" placeholder="galetaire" autocomplete="off" spellcheck="false">
+          <button type="submit" class="primary">Add</button></div>
       </form>
-      <div id="result">${checkView(lastCheck)}</div>
-    </section>`;
+    </section>
+    ${list.length ? `<div class="names">${list.map(name => {
+      const check = checks[name];
+      const ready = check && !check.loading && !check.error;
+      return `<details class="panel name-item" data-name="${esc(name)}"${opened.has(name) ? ' open' : ''}>
+        <summary><span class="name">${esc(name)}</span> ${namePill(check)}
+          ${ready && check.dnssec === 'unvalidated' ? statusPill('warn', 'No DNSSEC') : ''}</summary>
+        ${check && check.error ? `<p class="error">${esc(check.error)}</p>` : ''}
+        ${ready ? checkView(check) : ''}
+        <div class="actions name-actions"><button type="button" data-recheck="${esc(name)}">Check again</button>
+          <button type="button" data-forget="${esc(name)}">Remove from the list</button></div>
+      </details>`;
+    }).join('')}</div>`
+      : '<section class="panel"><p class="muted">No names yet. Add the Handshake names you want to sign in with.</p></section>'}`;
 }
 
 async function checkName(name) {
-  lastCheck = await api('POST', '/api/check', {name});
-  remembered.set(lastCheck.name);
-  return lastCheck;
+  try {
+    checks[name] = await api('POST', '/api/check', {name});
+  } catch (e) {
+    checks[name] = {error: e.message};
+  }
+  return checks[name];
+}
+
+// Check every listed name (in parallel), re-rendering as each answers
+async function checkAll() {
+  await Promise.all(names().map(async name => {
+    checks[name] = {loading: true};
+    await checkName(name);
+    if (['names', 'overview'].includes(currentPage().nav)) render();
+  }));
 }
 
 function bindNames() {
-  const check = document.getElementById('check');
-  if (check) {
-    check.onsubmit = async event => {
+  const form = document.getElementById('add-name');
+  if (form) {
+    form.onsubmit = async event => {
       event.preventDefault();
-      const button = check.querySelector('button');
+      const button = form.querySelector('button');
       button.disabled = true;
       try {
-        await checkName(document.getElementById('name').value);
+        settings = await api('POST', '/api/names', {name: document.getElementById('name').value});
+        const name = Clau.cleanName(document.getElementById('name').value);
+        opened.add(name);
+        checks[name] = {loading: true};
+        render();
+        await checkName(name);
+        render();
+      } catch (e) {
+        toast(e.message, true);
+        button.disabled = false;
+      }
+    };
+  }
+  for (const item of app.querySelectorAll('details.name-item')) {
+    item.ontoggle = () => (item.open ? opened.add(item.dataset.name) : opened.delete(item.dataset.name));
+  }
+  for (const button of app.querySelectorAll('[data-recheck]')) {
+    button.onclick = async () => {
+      button.disabled = true;
+      await checkName(button.dataset.recheck);
+      render();
+    };
+  }
+  for (const button of app.querySelectorAll('[data-forget]')) {
+    button.onclick = async () => {
+      const name = button.dataset.forget;
+      if (!confirm(`Remove ${name} from this list? Its records and passkeys stay as they are, and it can still sign in.`)) return;
+      try {
+        settings = await api('POST', '/api/names/remove', {name});
+        delete checks[name];
+        opened.delete(name);
         render();
       } catch (e) {
         toast(e.message, true);
       }
-      button.disabled = false;
     };
   }
   for (const test of app.querySelectorAll('[data-test]')) {
@@ -224,7 +291,7 @@ function bindNames() {
       // Open the window first, in the click, so popup blockers allow it
       const win = window.open('about:blank', '_blank');
       try {
-        const {url} = await api('POST', '/api/test', {name: lastCheck.name, version: Number(test.dataset.test)});
+        const {url} = await api('POST', '/api/test', {name: test.dataset.name, version: Number(test.dataset.test)});
         if (win) win.location = url;
         else location.href = url;
       } catch (e) {
@@ -494,8 +561,10 @@ function bindSettings() {
         !confirm('Passkeys and records made for the old address stop working. Change it anyway?')) return;
     try {
       settings = await api('PUT', '/api/settings', {hostname, resolver: document.getElementById('resolver').value});
-      lastCheck = null;
+      // Records depend on the address: check every name again
+      for (const name of Object.keys(checks)) delete checks[name];
       render();
+      checkAll();
       toast(first && settings.hostname ? 'Saved. Now publish the sign-in pages, then check your name.' : 'Saved.');
     } catch (e) {
       toast(e.message, true);
@@ -508,7 +577,8 @@ function bindSettings() {
 function overviewPage() {
   const s = settings;
   const n = nostrState;
-  const name = lastCheck && lastCheck.name;
+  const list = names();
+  const SHOWN = 6;
   return `${pageHead('Overview', 'Clau signs you in with your Handshake name, and signs for your Nostr apps. Both use your passkey.')}
     <div class="tiles">
       <a class="tile" href="#/settings">
@@ -518,12 +588,12 @@ function overviewPage() {
         <span class="note">Where sites send you to sign in.</span>
       </a>
       <a class="tile" href="#/names">
-        <span class="tile-label">Name</span>
+        <span class="tile-label">${list.length > 1 ? 'Names' : 'Name'}</span>
         ${!s.hostname ? `<strong>—</strong><span class="note">Set the sign-in address first.</span>`
-          : !name ? `<strong>No name checked yet</strong>${statusPill('todo', 'Check one')}<span class="note">Its records and passkeys.</span>`
-          : `<strong class="name">${esc(name)}</strong>
-            <span class="tile-pills">${managerPill(lastCheck.idManager)}${passkeysPill(lastCheck.devices)}
-              ${lastCheck.dnssec === 'unvalidated' ? statusPill('warn', 'No DNSSEC') : ''}</span>`}
+          : !list.length ? `<strong>No names yet</strong>${statusPill('todo', 'Add one')}<span class="note">Its records and passkeys.</span>`
+          : `<ul class="tile-names">${list.slice(0, SHOWN).map(name => `<li><span class="name">${esc(name)}</span>
+              ${namePill(checks[name])}${checks[name] && checks[name].dnssec === 'unvalidated' ? statusPill('warn', 'No DNSSEC') : ''}</li>`).join('')}</ul>
+            ${list.length > SHOWN ? `<span class="note">and ${list.length - SHOWN} more</span>` : ''}`}
       </a>
       <a class="tile" href="#/nostr">
         <span class="tile-label">Nostr signer</span>
@@ -594,13 +664,11 @@ window.addEventListener('hashchange', async () => {
     [settings, nostrState] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/nostr').catch(() => null)]);
     // New install: start with the address
     if (!settings.hostname && !location.hash) history.replaceState(null, '', '#/settings');
+    // The one name an older version remembered in this browser joins the list
+    const legacy = legacyName();
+    if (legacy && !names().includes(legacy)) settings = await api('POST', '/api/names', {name: legacy}).catch(() => settings);
     render();
-    // The overview shows the name you checked last
-    const name = remembered.get();
-    if (settings.hostname && name && !lastCheck) {
-      await checkName(name).catch(() => null);
-      if (currentPage().nav === 'overview' || currentPage().nav === 'names') render();
-    }
+    if (settings.hostname) await checkAll();
   } catch (e) {
     app.innerHTML = `<p class="error">${esc(e.message)}</p>`;
   }
