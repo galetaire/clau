@@ -321,6 +321,15 @@ const recordPill = (r, short = true) => (!r ? statusPill('todo', 'Set a name')
   : r.status === 'other' ? statusPill('warn', short ? 'Names another key' : 'Record names another key')
   : statusPill('todo', short ? 'Not published' : 'Record not published'));
 
+// All the key's names at once: are their _nostr records published?
+const recordsPill = records => {
+  const ok = records.filter(r => r.status === 'ok').length;
+  if (records.some(r => r.error)) return statusPill('fail', 'Resolver error');
+  if (ok === records.length) return statusPill('ok', ok === 1 ? 'Record published' : `${ok} records published`);
+  if (ok) return statusPill('warn', `${ok} of ${records.length} records published`);
+  return statusPill('todo', records.length === 1 ? 'Record not published' : 'Records not published');
+};
+
 const relaysPill = n => {
   const open = n.relayStatus.filter(r => r.status === 'open').length;
   return statusPill(open === n.relayStatus.length && open ? 'ok' : open ? 'warn' : 'fail', `${open} of ${n.relayStatus.length} relays connected`);
@@ -337,16 +346,13 @@ function nostrPage(n) {
       ${keyForms(false)}
     </section></div>`;
   }
-  const r = n.record;
+  const suggestions = names().filter(name => !n.names.includes(name));
   return `${head}<div id="nostr" class="page-body">
     <section class="panel">
       <h2>Key</h2>
       <div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code>
         <button type="button" class="copy" data-copy="${esc(n.npub)}">Copy</button></div></div>
       <form id="nostr-settings" class="stack" novalidate>
-        <label for="nostr-name">Handshake name</label>
-        <span class="hint">The name this key speaks for. You approve apps with this name’s passkey.</span>
-        <input id="nostr-name" value="${esc(n.name)}" placeholder="galetaire" autocomplete="off" spellcheck="false">
         <label for="nostr-relays">Relays</label>
         <span class="hint">Where apps reach the signer. One per line.</span>
         <textarea id="nostr-relays" rows="3" spellcheck="false">${esc(n.relays.join('\n'))}</textarea>
@@ -357,25 +363,36 @@ function nostrPage(n) {
           : statusPill('warn', 'Retrying')}${relay.error ? ` <span class="note">${esc(relay.error)}</span>` : ''}</li>`).join('')}</ul>` : ''}
     </section>
 
-    ${n.name ? `<section class="panel">
-      <h2 class="row-head flush">Your name’s Nostr record ${recordPill(r)}</h2>
-      ${r && r.error ? `<p class="error">${esc(r.error)}</p>` : ''}
-      ${r && r.status === 'ok' ? `<p>Handshake-aware apps can check that <strong>${esc(n.name)}</strong> is this key.</p>` : ''}
-      ${r && r.status === 'other' ? `<p class="warn">The record now names another key (<code>${esc(r.found.map(shortKey).join(', '))}</code>).
-        Replace it with this one, or import that key instead.</p>` : ''}
-      ${r && r.status !== 'ok' ? `<p>Publish it so Handshake-aware apps can check that <strong>${esc(n.name)}</strong> is this key
-        (and set your profile’s NIP-05 to <code>${esc(n.name)}</code>). If you use Castell, add this npub in the site’s
-        <em>Nostr identities</em> card instead: it publishes the same record and NIP-05’s nostr.json.</p>
-        ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}
-        ${arrelPublish(r.arrel, {name: n.name, record: 'nostr', owner: r.relativeOwner, value: r.value})}` : ''}
-    </section>` : ''}
+    <section class="panel">
+      <h2 class="row-head flush">Names ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'None yet')}</h2>
+      <p class="hint">The Handshake names that show this key: one Nostr identity, found under each of them. Each name needs
+        its own <code>_nostr</code> record, and an app can be approved with the passkey of any of them.</p>
+      ${n.records.map(r => `<div class="record">
+        <div class="record-row"><span class="label">Name</span><span class="name-head"><strong class="name">${esc(r.name)}</strong> ${recordPill(r)}</span>
+          <button type="button" data-nostr-forget="${esc(r.name)}">Remove</button></div>
+        ${r.error ? `<p class="error">${esc(r.error)}</p>` : ''}
+        ${r.status === 'other' ? `<p class="warn">The record now names another key (<code>${esc(r.found.map(shortKey).join(', '))}</code>).
+          Replace it with this one, or import that key instead.</p>` : ''}
+        ${r.status === 'ok' ? '' : `<p class="note">Publish it so Handshake-aware apps can check that <strong>${esc(r.name)}</strong> is this key
+          (NIP-05 identifier <code>${esc(r.name)}</code>). With Castell, add this npub in the site’s <em>Nostr identities</em> card instead:
+          it publishes the same record and NIP-05’s nostr.json.</p>
+          ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}
+          ${arrelPublish(r.arrel, {name: r.name, record: 'nostr', owner: r.relativeOwner, value: r.value})}`}
+      </div>`).join('')}
+      <form id="nostr-add-name" class="stack" novalidate>
+        <label for="nostr-name">Add a name</label>
+        <div class="row"><input id="nostr-name" list="nostr-name-options" placeholder="${esc(suggestions[0] || 'galetaire')}" autocomplete="off" spellcheck="false">
+          <button type="submit"${n.names.length ? '' : ' class="primary"'}>Add</button></div>
+        <datalist id="nostr-name-options">${suggestions.map(name => `<option value="${esc(name)}">`).join('')}</datalist>
+      </form>
+    </section>
 
     <section class="panel">
       <h2 class="row-head flush">Apps ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 connected' : `${n.connections.length} connected`)}</h2>
-      ${n.name && n.origin ? `<p>To connect an app, open <a href="${esc(n.origin)}/#/nostr" target="_blank" rel="noopener">${esc(n.origin.replace(/^https?:\/\//, ''))}/#/nostr</a>
+      ${n.names.length && n.origin ? `<p>To connect an app, open <a href="${esc(n.origin)}/#/nostr" target="_blank" rel="noopener">${esc(n.origin.replace(/^https?:\/\//, ''))}/#/nostr</a>
         on a device with your passkey, then create a <code>bunker://</code> link or paste the app’s <code>nostrconnect://</code> link.
         Approving needs your passkey, so it happens there rather than here.</p>`
-        : '<p class="muted">Set the Handshake name above first.</p>'}
+        : '<p class="muted">Add a name for the key above first.</p>'}
       ${n.connections.map(c => `<div class="record">
         <div class="record-row"><span class="label">App</span><span>${esc(c.name || 'Unnamed app')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.url.replace(/^https?:\/\//, ''))}</a>` : ''}</span>
           <button type="button" data-remove-app="${esc(c.pubkey)}">Remove</button></div>
@@ -432,9 +449,24 @@ function bindNostr() {
     settingsForm.onsubmit = event => {
       event.preventDefault();
       nostrAction(() => api('PUT', '/api/nostr', {
-        name: document.getElementById('nostr-name').value,
         relays: document.getElementById('nostr-relays').value.split(/\s+/).filter(Boolean),
       }), 'Saved.');
+    };
+  }
+  const addName = document.getElementById('nostr-add-name');
+  if (addName) {
+    addName.onsubmit = event => {
+      event.preventDefault();
+      const name = Clau.cleanName(document.getElementById('nostr-name').value);
+      if (!name) return;
+      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`);
+    };
+  }
+  for (const button of panel.querySelectorAll('[data-nostr-forget]')) {
+    button.onclick = () => {
+      const name = button.dataset.nostrForget;
+      if (!confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
+      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`);
     };
   }
   const exportButton = panel.querySelector('[data-nostr="export"]');
@@ -601,7 +633,7 @@ function overviewPage() {
           : `<strong class="name">${esc(shortKey(n.npub))}</strong>
             <span class="tile-pills">${n.relayStatus.length ? relaysPill(n) : ''}
               ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 app' : `${n.connections.length} apps`)}
-              ${n.name ? recordPill(n.record, false) : statusPill('todo', 'Set a name')}</span>`}
+              ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'Add a name')}</span>`}
       </a>
     </div>`;
 }

@@ -111,7 +111,12 @@ const signerOrigin = () => {
 const signer = createSigner({
   dataDir: settings.DATA,
   origin: signerOrigin,
-  verifyPasskey: (fragment, {challenge, name}) => auth.verifyResponse(fragment, {challenge, origin: signerOrigin(), name, lookupTxt}),
+  // Any of the key's names: the page signs as the one whose passkey is at hand
+  verifyPasskey: async (fragment, {challenge, names}) => {
+    const result = await auth.verifyResponse(fragment, {challenge, origin: signerOrigin(), lookupTxt});
+    if (result.ok && !names.includes(result.name)) return {ok: false, reason: `${result.name} isn't one of this Nostr key's names.`};
+    return result;
+  },
 });
 
 // The signer's errors are meant for people: show them as such
@@ -127,24 +132,23 @@ const plain = fn => async body => {
 // in Castell) names this key
 async function nostrView() {
   const status = signer.status();
-  let record = null;
-  if (status.name && status.pubkey) {
-    const owner = `_nostr.${status.name}`;
+  // Each name's _nostr record, looked up in parallel
+  const records = status.pubkey ? await Promise.all(status.names.map(async name => {
+    const owner = `_nostr.${name}`;
+    const record = {name, owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`};
     try {
       const response = await dns.query(settings.load().resolver, owner, 'TXT');
       const keys = response.answers.map(a => a.value).filter(v => /^\s*v=nostr1\s*;/.test(v))
         .map(v => (/(?:^|;)\s*pk=([0-9a-f]{64})/i.exec(v) || [])[1]).filter(Boolean).map(k => k.toLowerCase());
-      record = {
-        owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`, found: keys,
-        status: !keys.length ? 'missing' : keys.length === 1 && keys[0] === status.pubkey ? 'ok' : 'other',
-      };
+      Object.assign(record, {found: keys, status: !keys.length ? 'missing' : keys.length === 1 && keys[0] === status.pubkey ? 'ok' : 'other'});
     } catch (e) {
-      record = {owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`, error: e.message};
+      record.error = e.message;
     }
-  }
-  if (record) record.arrel = await arrelFor(status.name);
+    record.arrel = await arrelFor(name);
+    return record;
+  })) : [];
   const {activity, ...rest} = status;
-  return {...rest, record, activity: activity.slice(0, 20), origin: signerOrigin()};
+  return {...rest, records, activity: activity.slice(0, 20), origin: signerOrigin()};
 }
 
 // ---------- Arrel ----------
@@ -185,7 +189,7 @@ async function publishToArrel(body) {
     value = auth.idManagerRecord(publicOrigin(hostname));
   } else if (body.record === 'nostr') {
     const status = signer.status();
-    if (!status.pubkey || status.name !== name) throw new HttpError(400, `The Nostr signer has no key for ${name}.`);
+    if (!status.pubkey || !status.names.includes(name)) throw new HttpError(400, `The Nostr signer has no key for ${name}.`);
     owner = '_nostr';
     value = `v=nostr1;pk=${status.pubkey}`;
   } else {
@@ -430,7 +434,7 @@ const adminRoutes = {
   'POST /api/test': body => startTest(body),
   'GET /api/nostr': () => nostrView(),
   'PUT /api/nostr': plain(async body => {
-    signer.configure({name: body.name, relays: body.relays});
+    signer.configure({name: body.name, names: body.names, relays: body.relays});
     return nostrView();
   }),
   'POST /api/nostr/key': plain(async body => {

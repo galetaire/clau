@@ -25,9 +25,9 @@ before(async () => {
   signer = createSigner({
     dataDir,
     origin: () => 'https://id.example',
-    verifyPasskey: async (fragment, {challenge, name}) => {
-      passkeyChecks.push({challenge, name});
-      return fragment === 'good' ? {ok: true, name, keyId: 'KEYID'} : {ok: false, reason: 'bad passkey'};
+    verifyPasskey: async (fragment, {challenge, names}) => {
+      passkeyChecks.push({challenge, names});
+      return fragment === 'good' ? {ok: true, name: names[0], keyId: 'KEYID'} : {ok: false, reason: 'bad passkey'};
     },
     log: {error: () => {}},
   });
@@ -97,9 +97,10 @@ test('a bunker link, approved with the passkey, connects an app that can then do
   await waitOpen();
   const approval = signer.newApproval({type: 'link'});
   assert.equal(approval.name, 'galetaire');
+  assert.deepEqual(approval.names, ['galetaire']);
   assert.equal((await signer.approve(approval.id, 'bad')).ok, false);
   const {bunker} = await signer.approve(approval.id, 'good');
-  assert.deepEqual(passkeyChecks.at(-1), {challenge: approval.challenge, name: 'galetaire'});
+  assert.deepEqual(passkeyChecks.at(-1), {challenge: approval.challenge, names: ['galetaire']});
   const url = new URL(bunker.replace('bunker://', 'https://'));
   const {pubkey} = signer.status();
   assert.equal(url.hostname, pubkey);
@@ -198,6 +199,25 @@ test('the signer reconnects after the relay drops it', async () => {
   const app = await client();
   assert.equal((await app.request('connect', [signer.status().pubkey, secret], 8000)).result, 'ack');
   app.close();
+});
+
+test('one key, several names: each can approve, and an old single name is kept', () => {
+  signer.configure({names: ['Galetaire', 'belikebill.', 'galetaire']});
+  assert.deepEqual(signer.status().names, ['galetaire', 'belikebill']);
+  assert.deepEqual(signer.publicInfo().names, ['galetaire', 'belikebill']);
+  const approval = signer.newApproval({type: 'link'});
+  assert.deepEqual(approval.names, ['galetaire', 'belikebill']);
+  assert.throws(() => signer.configure({names: ['not a name']}), /isn’t a Handshake name/);
+  signer.configure({names: []});
+  assert.throws(() => signer.newApproval({type: 'link'}), /Add a Handshake name/);
+  signer.configure({name: 'galetaire'});
+  assert.deepEqual(signer.status().names, ['galetaire']);
+  // nostr.json from before 0.6.0 had one name
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-signer-old-'));
+  fs.writeFileSync(path.join(dir, 'nostr.json'), JSON.stringify({secretKey: '', name: 'oldname', relays: [relay.url], connections: {}}));
+  const old = createSigner({dataDir: dir, origin: () => '', verifyPasskey: async () => ({ok: false}), log: {error: () => {}}});
+  assert.deepEqual(old.status().names, ['oldname']);
+  old.stop();
 });
 
 test('links and keys are checked', () => {

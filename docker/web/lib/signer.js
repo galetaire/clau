@@ -23,6 +23,7 @@ const LINK_TTL = 10 * 60 * 1000;
 const MAX_PENDING = 20;
 const MAX_RELAYS = 8;
 const MAX_CONNECTIONS = 50;
+const MAX_NAMES = 20;
 const EVENT_WINDOW = 10 * 60; // seconds: requests older or newer than this are ignored
 const RELAY_RE = /^wss?:\/\/[^\s,"\\]{1,200}$/i;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -62,7 +63,8 @@ function parseNostrConnect(uri) {
 
 // dataDir: where nostr.json lives
 // origin(): Clau's public origin ('' until its hostname is set), for approval links
-// verifyPasskey(fragment, {challenge, name}): a version 1 sign-in at that origin
+// verifyPasskey(fragment, {challenge, names}): a version 1 sign-in at that origin,
+//   as one of the key's names
 function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   const file = path.join(dataDir, 'nostr.json');
   let store = load();
@@ -71,12 +73,17 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   const seen = new Set(); // request event ids already handled
   const activity = []; // recent requests, newest first
 
+  // names: the Handshake names that show this key (each with its own _nostr
+  // record); approving an app takes the passkey of any of them. Before 0.6.0
+  // there was one name, in `name`.
   function load() {
+    const empty = {secretKey: '', names: [], relays: DEFAULT_RELAYS, connections: {}};
     try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return {secretKey: '', name: '', relays: DEFAULT_RELAYS, connections: {}, ...data};
+      const {name, ...data} = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const names = Array.isArray(data.names) ? data.names : name ? [name] : [];
+      return {...empty, ...data, names};
     } catch (e) {
-      return {secretKey: '', name: '', relays: DEFAULT_RELAYS, connections: {}};
+      return empty;
     }
   }
 
@@ -257,7 +264,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
 
   function requireReady() {
     if (!store.secretKey) throw new Error('Clau has no Nostr key yet. Add one in Clau’s setup page.');
-    if (!store.name) throw new Error('Set the Handshake name for your Nostr key in Clau’s setup page.');
+    if (!store.names.length) throw new Error('Add a Handshake name for your Nostr key in Clau’s setup page.');
     if (!origin()) throw new Error('Set Clau’s sign-in address first.');
   }
 
@@ -266,7 +273,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     const a = approvals.get(String(id || ''));
     if (!a || a.expires < Date.now()) throw new Error('This approval has expired. Start again from the app or from Clau.');
     return {
-      id: a.id, type: a.type, challenge: a.challenge, expires: a.expires, name: store.name, npub: nostr.npub(pubkey()),
+      id: a.id, type: a.type, challenge: a.challenge, expires: a.expires, names: store.names, name: store.names[0], npub: nostr.npub(pubkey()),
       app: a.client ? {...(a.meta || {}), pubkey: a.client} : null, perms: a.perms || '', relays: a.relays || [],
     };
   }
@@ -282,7 +289,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     status() {
       const pk = pubkey();
       return {
-        hasKey: !!pk, pubkey: pk, npub: pk ? nostr.npub(pk) : '', name: store.name, relays: store.relays,
+        hasKey: !!pk, pubkey: pk, npub: pk ? nostr.npub(pk) : '', names: store.names, name: store.names[0] || '', relays: store.relays,
         relayStatus: pool.status(),
         connections: Object.entries(store.connections).map(([client, c]) => ({pubkey: client, ...c})),
         activity,
@@ -291,7 +298,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     },
     publicInfo() {
       const pk = pubkey();
-      return {enabled: !!(pk && store.name), name: store.name, npub: pk ? nostr.npub(pk) : ''};
+      return {enabled: !!(pk && store.names.length), names: store.names, name: store.names[0] || '', npub: pk ? nostr.npub(pk) : ''};
     },
 
     setKey({generate, nsec}) {
@@ -332,11 +339,19 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     exportKey() {
       return store.secretKey ? nostr.nsec(store.secretKey) : '';
     },
-    configure({name, relays}) {
-      if (name !== undefined) {
-        const clean = String(name).trim().toLowerCase().replace(/\.$/, '');
-        if (clean && !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(clean)) throw new Error('Enter a Handshake name, like galetaire.');
-        store.name = clean;
+    // names: the whole list (or name: just one, as before 0.6.0)
+    configure({name, names, relays}) {
+      if (names === undefined && name !== undefined) names = name ? [name] : [];
+      if (names !== undefined) {
+        const list = [];
+        for (const raw of Array.isArray(names) ? names : String(names).split(/[\s,]+/)) {
+          const clean = String(raw).trim().toLowerCase().replace(/\.$/, '');
+          if (!clean) continue;
+          if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(clean)) throw new Error(`"${clean.slice(0, 60)}" isn’t a Handshake name, like galetaire.`);
+          if (!list.includes(clean)) list.push(clean);
+        }
+        if (list.length > MAX_NAMES) throw new Error(`Up to ${MAX_NAMES} names for one key.`);
+        store.names = list;
       }
       if (relays !== undefined) {
         const list = cleanRelays(Array.isArray(relays) ? relays : String(relays).split(/[\s,]+/));
@@ -367,7 +382,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       requireReady();
       const a = approvals.get(String(id || ''));
       if (!a || a.expires < Date.now()) throw new Error('This approval has expired. Start again from the app or from Clau.');
-      const result = await verifyPasskey(String(fragment || ''), {challenge: a.challenge, name: store.name});
+      const result = await verifyPasskey(String(fragment || ''), {challenge: a.challenge, names: store.names});
       if (!result.ok) return {ok: false, reason: result.reason};
       approvals.delete(a.id);
       const approvedWith = result.keyId || '';

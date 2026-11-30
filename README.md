@@ -92,8 +92,10 @@ Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
 **approved with your passkey**, the same one you use for Login with Handshake.
 
 1. In the setup page's **Nostr** section, generate a key or import your
-   nsec, and set the Handshake name it belongs to.
-2. Publish the `_nostr` record it shows, `v=nostr1;pk=<hex>` (the format in
+   nsec, and add the Handshake names that show it. One key can have several
+   names (`belikebill` and `galetaire` both showing the same identity); you can
+   approve apps with the passkey of any of them.
+2. For each name, publish the `_nostr` record it shows, `v=nostr1;pk=<hex>` (the format in
    Castell's [NOSTR-RECORD.md](https://github.com/galetaire/castell/blob/main/NOSTR-RECORD.md)).
    If you use Castell, add the npub in the site's *Nostr identities* card
    instead: it publishes the same record and NIP-05's `nostr.json`.

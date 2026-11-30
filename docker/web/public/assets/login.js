@@ -303,6 +303,13 @@ async function showCheck() {
 
 // ---------- Nostr signer (NIP-46) ----------
 
+// The key's names, as {names} or (before 0.6.0) {name}
+const approvalNames = info => (info.names && info.names.length ? info.names : info.name ? [info.name] : []);
+const nostrNames = info => {
+  const list = approvalNames(info);
+  return list.length > 2 ? `${list.slice(0, -1).join(', ')} and ${list.at(-1)}` : list.join(' and ');
+};
+
 const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slice(-6)}` : text);
 
 async function nostrInfo() {
@@ -325,7 +332,7 @@ async function showNostr() {
   const uri = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('uri');
   if (uri) return startApproval({type: 'nostrconnect', uri});
   render(`<p class="eyebrow">Nostr signer</p>
-    <h1>Connect an app to <span class="name">${esc(nostr.name)}</span></h1>
+    <h1>Connect an app to <span class="name">${esc(nostrNames(nostr))}</span></h1>
     <p class="muted">Clau keeps your Nostr key (<code>${esc(shortKey(nostr.npub))}</code>) and signs for the apps you
       approve with your passkey. The key never leaves Clau.</p>
     <h2>With a bunker link</h2>
@@ -375,8 +382,10 @@ function showApproval(approval) {
     : `<p class="eyebrow">Nostr signer</p><h1><span class="site">${esc(appName)}</span>${appLine} wants to use your Nostr key</h1>
       <p class="muted">App key <code>${esc(shortKey(client.pubkey || ''))}</code>. Names and links are what the app says about itself.</p>`;
   render(`${header}
-    <p>Once connected, the app can sign any event and encrypt or decrypt messages as <strong>${esc(approval.name)}</strong>
+    <p>Once connected, the app can sign any event and encrypt or decrypt messages as <strong>${esc(nostrNames(approval))}</strong>
       (<code>${esc(shortKey(approval.npub))}</code>), until you remove it in Clau’s setup page.</p>
+    ${approvalNames(approval).length > 1 ? `<label for="approve-as">Approve with the passkey of</label>
+      <select id="approve-as">${approvalNames(approval).map(n => `<option>${esc(n)}</option>`).join('')}</select>` : ''}
     <div class="actions"><button type="button" class="primary" id="approve">Approve with passkey</button>
       <button type="button" id="deny">${approval.type === 'link' ? 'Cancel' : 'Deny'}</button></div>`);
   document.getElementById('deny').onclick = async () => {
@@ -387,12 +396,14 @@ function showApproval(approval) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      const {records} = await deviceRecords(approval.name);
+      const select = document.getElementById('approve-as');
+      const name = select ? select.value : approvalNames(approval)[0];
+      const {records} = await deviceRecords(name);
       if (!records.length) {
-        throw new Error(`${approval.name} has no passkey on this ID manager yet. Add one first, from Clau’s home page.`);
+        throw new Error(`${name} has no passkey on this ID manager yet. Add one first, from Clau’s home page${approvalNames(approval).length > 1 ? ', or pick another name' : ''}.`);
       }
-      // A version 1 sign-in at Clau itself, bound to this approval's challenge
-      const signed = await signIn({version: 1, domain: approval.name, challenge: approval.challenge, callbackUrl: `${location.origin}/`}, records);
+      // A version 1 sign-in at Clau itself as one of the key's names, bound to this approval's challenge
+      const signed = await signIn({version: 1, domain: name, challenge: approval.challenge, callbackUrl: `${location.origin}/`}, records);
       const result = await api('POST', '/api/nostr/approve', {id: approval.id, response: new URL(signed).hash.slice(1)});
       if (!result.ok) throw new Error(result.reason);
       if (result.bunker) {
@@ -431,7 +442,7 @@ function showHome() {
   };
   api('GET', '/api/nostr/info').then(nostr => {
     if (nostr.enabled && (location.hash === '' || location.hash === '#/')) {
-      app.insertAdjacentHTML('beforeend', `<p class="muted"><a href="#/nostr">Connect a Nostr app</a> to ${esc(nostr.name)}’s key.</p>`);
+      app.insertAdjacentHTML('beforeend', `<p class="muted"><a href="#/nostr">Connect a Nostr app</a> to ${esc(nostrNames(nostr))}’s key.</p>`);
     }
   }).catch(() => {});
 }
