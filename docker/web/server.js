@@ -446,6 +446,10 @@ const adminRoutes = {
     return nostrView();
   }),
   'POST /api/nostr/key/export': () => ({nsec: signer.exportKey()}),
+  'POST /api/nostr/connections/rename': plain(async body => {
+    signer.renameConnection(String(body.pubkey || ''), body.label);
+    return nostrView();
+  }),
   'POST /api/nostr/connections/remove': plain(async body => {
     signer.removeConnection(String(body.pubkey || ''));
     return nostrView();

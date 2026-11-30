@@ -131,7 +131,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
 
   function note(client, method, detail = '') {
     const c = store.connections[client];
-    activity.unshift({at: new Date().toISOString(), app: c ? c.name || short(client) : short(client), method, detail});
+    activity.unshift({at: new Date().toISOString(), app: c ? c.label || c.name || short(client) : short(client), method, detail});
     activity.length = Math.min(activity.length, 50);
   }
 
@@ -360,6 +360,17 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       }
       save();
       syncRelays();
+    },
+    // Your own name for an app (label), shown instead of the one it sent;
+    // an empty label goes back to the app's own name
+    renameConnection(client, label) {
+      const c = store.connections[String(client)];
+      if (!c) throw new Error('That app isn’t connected any more.');
+      const clean = String(label ?? '').replace(/\s+/g, ' ').trim();
+      if ([...clean].length > 80) throw new Error('Keep the name under 80 characters.');
+      if (clean) c.label = clean;
+      else delete c.label;
+      save();
     },
     removeConnection(client) {
       delete store.connections[String(client)];

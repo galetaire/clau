@@ -394,8 +394,10 @@ function nostrPage(n) {
         Approving needs your passkey, so it happens there rather than here.</p>`
         : '<p class="muted">Add a name for the key above first.</p>'}
       ${n.connections.map(c => `<div class="record">
-        <div class="record-row"><span class="label">App</span><span>${esc(c.name || 'Unnamed app')}${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.url.replace(/^https?:\/\//, ''))}</a>` : ''}</span>
-          <button type="button" data-remove-app="${esc(c.pubkey)}">Remove</button></div>
+        <div class="record-row"><span class="label">App</span><span class="app-name" data-app="${esc(c.pubkey)}"><strong>${esc(c.label || c.name || 'Unnamed app')}</strong>${c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(c.url.replace(/^https?:\/\//, ''))}</a>` : ''}
+            ${c.label && c.name && c.label !== c.name ? `<span class="note">(it calls itself ${esc(c.name)})</span>` : ''}</span>
+          <span class="app-buttons"><button type="button" data-rename-app="${esc(c.pubkey)}">Rename</button>
+            <button type="button" data-remove-app="${esc(c.pubkey)}">Remove</button></span></div>
         <p class="note">Connected ${esc(when(c.createdAt))} through ${esc(c.how || 'a link')}${c.approvedWith ? `, approved with passkey <code>${esc(shortId(c.approvedWith))}</code>` : ''}.
           Last used ${esc(when(c.lastUsed))}, ${esc(String(c.requests || 0))} ${c.requests === 1 ? 'request' : 'requests'}. App key <code>${esc(shortKey(c.pubkey))}</code>.</p>
       </div>`).join('')}
@@ -483,6 +485,32 @@ function bindNostr() {
     removeButton.onclick = () => {
       if (!confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
       nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.');
+    };
+  }
+  // Rename in place: the name becomes a text field until saved or cancelled
+  for (const button of panel.querySelectorAll('[data-rename-app]')) {
+    button.onclick = () => {
+      const pubkey = button.dataset.renameApp;
+      const c = nostrState.connections.find(x => x.pubkey === pubkey);
+      const slot = panel.querySelector(`.app-name[data-app="${CSS.escape(pubkey)}"]`);
+      if (!c || !slot) return;
+      button.disabled = true;
+      slot.innerHTML = `<form class="rename row" novalidate>
+        <input aria-label="Name for this app" maxlength="80" value="${esc(c.label || c.name || '')}" placeholder="${esc(c.name || 'e.g. Amethyst on my phone')}" spellcheck="false">
+        <button type="submit" class="primary">Save</button><button type="button" data-cancel>Cancel</button></form>
+        ${c.name ? `<span class="note">Leave it empty to show the name the app sent, ${esc(c.name)}.</span>` : ''}`;
+      const form = slot.querySelector('form');
+      const input = form.querySelector('input');
+      input.focus();
+      input.select();
+      form.querySelector('[data-cancel]').onclick = () => render();
+      input.onkeydown = event => {
+        if (event.key === 'Escape') render();
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        nostrAction(() => api('POST', '/api/nostr/connections/rename', {pubkey, label: input.value}), 'Renamed.');
+      };
     };
   }
   for (const button of panel.querySelectorAll('[data-remove-app]')) {

@@ -237,3 +237,21 @@ test('importing a key replaces the old one and disconnects every app', () => {
   assert.equal(signer.exportKey(), nsec);
   assert.equal(signer.status().pubkey, nostr.publicKey(Buffer.from('67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa', 'hex')).toString('hex'));
 });
+
+test('connected apps can be renamed, and the label shows in the activity', async () => {
+  const approval = signer.newApproval({type: 'link'});
+  const secret = new URL((await signer.approve(approval.id, 'good')).bunker.replace('bunker://', 'https://')).searchParams.get('secret');
+  const app = await client();
+  assert.equal((await app.request('connect', [signer.status().pubkey, secret, '', JSON.stringify({name: 'Some client'})])).result, 'ack');
+  signer.renameConnection(app.pk, '  Amethyst   on my phone ');
+  let c = signer.status().connections.find(x => x.pubkey === app.pk);
+  assert.deepEqual([c.label, c.name], ['Amethyst on my phone', 'Some client']);
+  await app.request('get_public_key');
+  assert.equal(signer.status().activity[0].app, 'Amethyst on my phone');
+  signer.renameConnection(app.pk, '');
+  c = signer.status().connections.find(x => x.pubkey === app.pk);
+  assert.equal(c.label, undefined);
+  assert.throws(() => signer.renameConnection(app.pk, 'x'.repeat(81)), /under 80/);
+  assert.throws(() => signer.renameConnection('f'.repeat(64), 'x'), /isn’t connected/);
+  app.close();
+});
