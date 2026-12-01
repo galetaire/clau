@@ -255,3 +255,18 @@ test('connected apps can be renamed, and the label shows in the activity', async
   assert.throws(() => signer.renameConnection('f'.repeat(64), 'x'), /isn’t connected/);
   app.close();
 });
+
+test('an install on the old default relays moves to the new ones; a list of your own stays', () => {
+  const {DEFAULT_RELAYS} = require('../lib/signer');
+  assert.deepEqual(DEFAULT_RELAYS, ['wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.wine']);
+  const open = relays => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-relays-'));
+    fs.writeFileSync(path.join(dir, 'nostr.json'), JSON.stringify({secretKey: '', names: [], relays, connections: {}}));
+    const s = createSigner({dataDir: dir, origin: () => '', verifyPasskey: async () => ({ok: false}), log: {error: () => {}}});
+    const result = s.status().relays;
+    s.stop();
+    return result;
+  };
+  assert.deepEqual(open(['wss://relay.damus.io', 'wss://relay.nsec.app']), DEFAULT_RELAYS);
+  assert.deepEqual(open(['wss://relay.nsec.app', 'wss://my.relay']), ['wss://relay.nsec.app', 'wss://my.relay']);
+});

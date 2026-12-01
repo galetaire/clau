@@ -16,7 +16,10 @@ const path = require('path');
 const nostr = require('./nostr');
 const {RelayPool} = require('./relays');
 
-const DEFAULT_RELAYS = ['wss://relay.nsec.app', 'wss://relay.damus.io'];
+const DEFAULT_RELAYS = ['wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.wine'];
+// The defaults before 0.6.3: an install still using exactly these moves to the new ones
+const OLD_DEFAULT_RELAYS = ['wss://relay.nsec.app', 'wss://relay.damus.io'];
+const sameRelays = (a, b) => Array.isArray(a) && a.length === b.length && b.every(r => a.includes(r));
 const KIND = 24133;
 const APPROVAL_TTL = 10 * 60 * 1000;
 const LINK_TTL = 10 * 60 * 1000;
@@ -81,7 +84,8 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     try {
       const {name, ...data} = JSON.parse(fs.readFileSync(file, 'utf8'));
       const names = Array.isArray(data.names) ? data.names : name ? [name] : [];
-      return {...empty, ...data, names};
+      const relays = sameRelays(data.relays, OLD_DEFAULT_RELAYS) ? DEFAULT_RELAYS : data.relays;
+      return {...empty, ...data, names, ...(relays ? {relays} : {})};
     } catch (e) {
       return empty;
     }

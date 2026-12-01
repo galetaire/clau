@@ -1,6 +1,6 @@
 {
   "name": "clau",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "private": true,
   "description": "A self-hosted Handshake ID manager: Login with Handshake with passkeys, on Umbrel",
   "main": "server.js",
