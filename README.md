@@ -71,15 +71,6 @@ well: the setup page shows it.
    number of names can use the same sign-in address.
 6. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
    device that will hold it, create the passkey, publish the record it shows.
-
-With [Arrel](https://github.com/galetaire/arrel) keeping the name's zone on the
-same Umbrel, steps 5 and 6 need no copying: pair them once (Arrel's
-**Connection → Apps that publish records**, then paste the code in Clau's
-**Settings → Arrel**). **Publish in Arrel** puts `_idmanager` (and the Nostr
-page's `_nostr`) in the zone at once. A new passkey's record goes to Arrel
-from the sign-in page and **waits for your approval** there, under a short
-code the page shows: approve it only if it matches. Clau reaches Arrel at
-`arrel-dns_server_1:3001` on the Umbrel's internal network (`CLAU_ARREL`).
 7. **Test a sign-in** from the setup page. Clau signs in the way a site would
    and verifies the result like a strict site (see below).
 
@@ -135,12 +126,6 @@ the relays they name.
   (the only kind handshake-login verifies), and a second passkey on the same
   authenticator for the same name is refused.
 - Pages can't be framed (`frame-ancestors 'none'`) and send no referrer.
-- **With Arrel**, the public sign-in page can send a new passkey's record to
-  Arrel, but only as a suggestion: Arrel publishes it after you approve it
-  there. Clau checks the record (its fingerprint must match its key) and sends
-  at most 20 an hour. Arrel's pairing code lets Clau write only `_idmanager`,
-  `_nostr` and `<prefix>._auth` TXT records; it is stored in Clau's data folder
-  and never shown back in the setup page.
 
 ### Verifying sign-ins in your own apps
 

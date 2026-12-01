@@ -49,68 +49,6 @@ function pageHead(title, intro = '') {
 const needsAddress = () => `<section class="panel"><p>Set Clau’s sign-in address first, in
   <a href="#/settings">Settings</a>. Passkeys, records and the Nostr signer all depend on it.</p></section>`;
 
-// ---------- Arrel ----------
-//
-// With Clau paired to Arrel (Settings), records go into the name's zone with a
-// click instead of being copied. Arrel publishes _idmanager and _nostr at once;
-// a new passkey waits there for your approval.
-
-// What Arrel holds at owner (relative): 'live', 'pending' or ''
-const arrelHas = (info, owner, value) => {
-  const found = info && info.records && info.records.find(r => r.owner === owner && (value === undefined || r.value === value));
-  return found ? found.status : '';
-};
-
-// Under a record that isn't published yet: a button, or why there is none
-function arrelPublish(info, {name, record, owner, value}) {
-  if (!info || !info.paired) {
-    return '<p class="note">Or pair Clau with <strong>Arrel</strong> in <a href="#/settings">Settings</a>: it publishes this record for you.</p>';
-  }
-  if (info.error) return `<p class="warn">Arrel: ${esc(info.error)}</p>`;
-  if (!info.inArrel) return `<p class="note">${esc(name)} isn’t in Arrel, so publish it at your DNS host.</p>`;
-  if (arrelHas(info, owner, value) === 'live') {
-    return '<p class="note">Arrel serves this record already: the resolver sees it once its cache expires.</p>';
-  }
-  return `<div class="actions"><button type="button" class="primary" data-arrel-publish="${esc(record)}" data-name="${esc(name)}">Publish in Arrel</button></div>`;
-}
-
-// Passkeys Clau sent to Arrel that wait for your approval there
-function arrelWaiting(info) {
-  const waiting = info && info.records ? info.records.filter(r => r.status === 'pending' && /\._auth$/.test(r.owner)) : [];
-  if (!waiting.length) return '';
-  return `<p class="warn">${waiting.length === 1 ? 'A new passkey waits' : `${waiting.length} new passkeys wait`} for your approval in
-    <strong>Arrel</strong> (the name’s page). Approve only the ones you made: their code is ${waiting
-      .map(r => `<code>${esc((Clau.parseRecord(r.value).keyId || '').slice(0, 8))}</code>`).join(', ')}.</p>`;
-}
-
-async function arrelAction(button, request, message) {
-  button.disabled = true;
-  try {
-    await request();
-    toast(message);
-    if (button.dataset.name && checks[button.dataset.name]) await checkName(button.dataset.name);
-    nostrState = await api('GET', '/api/nostr').catch(() => nostrState);
-    render();
-  } catch (e) {
-    toast(e.message, true);
-    button.disabled = false;
-  }
-}
-
-function bindArrel() {
-  for (const button of app.querySelectorAll('[data-arrel-publish]')) {
-    button.onclick = () => arrelAction(button, () => api('POST', '/api/arrel/publish', {name: button.dataset.name, record: button.dataset.arrelPublish}),
-      'Published in Arrel. Knot signed it.');
-  }
-  for (const button of app.querySelectorAll('[data-arrel-remove]')) {
-    button.onclick = () => {
-      if (!confirm('Remove this passkey from your zone? Sites stop accepting it.')) return;
-      arrelAction(button, () => api('POST', '/api/arrel/remove', {name: button.dataset.name, value: button.dataset.arrelRemove}),
-        'Removed from Arrel.');
-    };
-  }
-}
-
 // ---------- Names & passkeys ----------
 
 const PASSKEY_PROBLEMS = {
@@ -120,15 +58,14 @@ const PASSKEY_PROBLEMS = {
 };
 
 // Each published passkey, with how to remove it (Clau can't edit your zone)
-function passkeysView(devices, info, name) {
+function passkeysView(devices) {
   return (devices.passkeys || []).map((p, i) => `<div class="record">
     <div class="record-row"><span class="label">Passkey</span><code>${esc(shortId(p.keyId) || `record ${i + 1}`)}</code>
       ${p.status === 'ok' ? statusPill('ok', 'Valid') : statusPill('fail', 'Broken')}</div>
     ${PASSKEY_PROBLEMS[p.status] ? `<p class="warn">${PASSKEY_PROBLEMS[p.status]} Remove this record.</p>` : ''}
     <details class="remove">
       <summary>Remove this passkey</summary>
-      ${arrelHas(info, devices.relativeOwner, p.value) === 'live' ? `<div class="actions"><button type="button" class="danger" data-arrel-remove="${esc(p.value)}" data-name="${esc(name)}">Remove from Arrel</button></div>` : ''}
-      <p class="note">${arrelHas(info, devices.relativeOwner, p.value) === 'live' ? 'Or, at another DNS host, delete' : 'At your DNS host, delete'} the TXT record named <code>${esc(devices.relativeOwner)}</code>
+      <p class="note">At your DNS host, delete the TXT record named <code>${esc(devices.relativeOwner)}</code>
         whose value contains <code>keyId=${esc(p.keyId)}</code>. Its full value:</p>
       <div class="record-row"><span class="label">Value</span><code class="value">${esc(p.value)}</code>
         <button type="button" class="copy" data-copy="${esc(p.value)}">Copy</button></div>
@@ -161,13 +98,11 @@ function checkView(check) {
     <p class="row-head"><strong>1. Where sites send you</strong> ${managerPill(m)}</p>
     ${m.error ? `<p class="error">${esc(m.error)}</p>` : ''}
     ${m.status === 'other' ? `<p class="warn">The record now says <code>${esc((m.values || []).join(' '))}</code>. Replace it with the value below.</p>` : ''}
-    ${m.status === 'ok' ? '' : `${recordCard({name: m.relativeOwner, value: m.value, note: `Full name: <code>${esc(m.owner)}</code>. Publish it in ${esc(check.name)}’s zone.`})}
-      ${arrelPublish(check.arrel, {name: check.name, record: 'idmanager', owner: m.relativeOwner, value: m.value})}`}
+    ${recordCard({name: m.relativeOwner, value: m.value, note: `Full name: <code>${esc(m.owner)}</code>. Publish it in ${esc(check.name)}’s zone at your DNS host.`})}
     <p class="row-head"><strong>2. Your passkey</strong> ${passkeysPill(devices)}</p>
     <p>Create it on the device that will hold it (a phone, or a computer with a security key), at the sign-in address.
-      ${check.arrel && check.arrel.inArrel ? 'The page sends its record to Arrel, where you approve it.' : `The page gives you the record to publish at <code>${esc(devices.relativeOwner)}</code>.`}</p>
-    ${arrelWaiting(check.arrel)}
-    ${passkeysView(devices, check.arrel, check.name)}
+      The page gives you the record to publish at <code>${esc(devices.relativeOwner)}</code>.</p>
+    ${passkeysView(devices)}
     ${devices.count > 1 ? '<p class="note">To tell which passkey is on which device, run a test sign-in from that device: the result shows the passkey it used.</p>' : ''}
     <div class="actions"><a class="button primary" href="https://${esc(settings.hostname)}/#/register?name=${encodeURIComponent(check.name)}" target="_blank" rel="noopener">Add a passkey</a></div>
     <p class="row-head"><strong>3. Try it</strong></p>
@@ -376,8 +311,7 @@ function nostrPage(n) {
         ${r.status === 'ok' ? '' : `<p class="note">Publish it so Handshake-aware apps can check that <strong>${esc(r.name)}</strong> is this key
           (NIP-05 identifier <code>${esc(r.name)}</code>). With Castell, add this npub in the site’s <em>Nostr identities</em> card instead:
           it publishes the same record and NIP-05’s nostr.json.</p>
-          ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}
-          ${arrelPublish(r.arrel, {name: r.name, record: 'nostr', owner: r.relativeOwner, value: r.value})}`}
+          ${recordCard({name: r.relativeOwner, value: r.value, note: `Full name: <code>${esc(r.owner)}</code>`})}`}
       </div>`).join('')}
       <form id="nostr-add-name" class="stack" novalidate>
         <label for="nostr-name">Add a name</label>
@@ -537,23 +471,6 @@ function settingsPage() {
       </form>
     </section>
 
-    <section class="panel">
-      <h2>Arrel ${s.arrel.paired ? statusPill('ok', 'Paired') : statusPill('todo', 'Not paired')}</h2>
-      <p>If <strong>Arrel</strong> keeps your name’s zone on this Umbrel, Clau can put its records there itself:
-        the sign-in address and Nostr key go live at once, and a new passkey waits for your approval in Arrel.
-        Make a code on Arrel’s <em>Connection</em> page (<em>Apps that publish records</em>) and paste it here.</p>
-      <form id="arrel" class="stack" novalidate>
-        <label for="arrel-code">Pairing code</label>
-        <input id="arrel-code" type="password" placeholder="${s.arrel.paired ? 'Paired: paste a new code to replace it' : 'arrel1_…'}" autocomplete="off" spellcheck="false">
-        <label for="arrel-address">Arrel’s address</label>
-        <span class="hint">On the Umbrel’s internal network. Leave it unless Arrel says otherwise.</span>
-        <input id="arrel-address" value="${esc(s.arrel.address)}" autocomplete="off" spellcheck="false">
-        <div class="actions"><button type="submit" class="primary">Save</button>
-          ${s.arrel.paired ? '<button type="button" id="arrel-test">Test</button><button type="button" id="arrel-unpair">Unpair</button>' : ''}</div>
-        <p id="arrel-status" class="note"></p>
-      </form>
-    </section>
-
     ${s.hostname ? `<section class="panel">
       <h2>Publish the sign-in pages</h2>
       <ol>
@@ -566,51 +483,7 @@ function settingsPage() {
     </section>` : ''}`;
 }
 
-function bindArrelSettings() {
-  const form = document.getElementById('arrel');
-  if (!form) return;
-  const status = document.getElementById('arrel-status');
-  const test = async () => {
-    status.textContent = 'Asking Arrel…';
-    const result = await api('GET', '/api/arrel');
-    status.textContent = result.error ? result.error
-      : `Arrel answers. Its names: ${result.zones.length ? result.zones.join(', ') : 'none yet'}.`;
-  };
-  form.onsubmit = async event => {
-    event.preventDefault();
-    try {
-      settings = await api('PUT', '/api/settings', {arrelCode: document.getElementById('arrel-code').value, arrelAddress: document.getElementById('arrel-address').value});
-      render();
-      toast(settings.arrel.paired ? 'Saved.' : 'Saved. Enter the code from Arrel to pair.');
-      if (settings.arrel.paired) await bindArrelTest();
-    } catch (e) {
-      toast(e.message, true);
-    }
-  };
-  const testButton = document.getElementById('arrel-test');
-  if (testButton) testButton.onclick = () => test().catch(e => (status.textContent = e.message));
-  const unpair = document.getElementById('arrel-unpair');
-  if (unpair) {
-    unpair.onclick = async () => {
-      try {
-        settings = await api('PUT', '/api/settings', {arrelUnpair: true});
-        render();
-        toast('Unpaired. The records stay in your zone.');
-      } catch (e) {
-        toast(e.message, true);
-      }
-    };
-  }
-}
-
-// After pairing: show at once whether Arrel answers
-async function bindArrelTest() {
-  const button = document.getElementById('arrel-test');
-  if (button) button.click();
-}
-
 function bindSettings() {
-  bindArrelSettings();
   const form = document.getElementById('settings');
   if (!form) return;
   form.onsubmit = async event => {
@@ -696,7 +569,6 @@ function render() {
   sideStatus();
   bindCopy(app);
   if (page.bind) page.bind();
-  bindArrel();
 }
 
 // Phone layout: the sidebar opens from the menu button and closes on navigation

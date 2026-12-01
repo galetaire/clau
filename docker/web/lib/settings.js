@@ -22,7 +22,9 @@ const HOST_RE = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]
 
 function load() {
   try {
-    return {...DEFAULTS, ...JSON.parse(fs.readFileSync(FILE, 'utf8'))};
+    // arrel: a pairing code from Clau 0.4.0 to 0.6.1, dropped with the pairing
+    const {arrel, ...saved} = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    return {...DEFAULTS, ...saved};
   } catch (e) {
     return {...DEFAULTS};
   }
