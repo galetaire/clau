@@ -105,9 +105,7 @@ with recent activity. Approvals are version 1 sign-ins at Clau's own address,
 checked against your name's `_auth` records like any other sign-in.
 
 Clau's relays default to `wss://relay.primal.net`, `wss://nos.lol` and
-`wss://nostr.wine`; change them on the Nostr page. nostr.wine is a paid
-relay that only accepts events from its members, so it helps only if your key
-is one; the other two carry the requests either way.
+`wss://bitcoiner.social`; change them on the Nostr page.
 Apps that connect with their own `nostrconnect://` link are also answered on
 the relays they name.
 

@@ -16,7 +16,7 @@ const path = require('path');
 const nostr = require('./nostr');
 const {RelayPool} = require('./relays');
 
-const DEFAULT_RELAYS = ['wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.wine'];
+const DEFAULT_RELAYS = ['wss://relay.primal.net', 'wss://nos.lol', 'wss://bitcoiner.social'];
 // The defaults before 0.6.3: an install still using exactly these moves to the new ones
 const OLD_DEFAULT_RELAYS = ['wss://relay.nsec.app', 'wss://relay.damus.io'];
 const sameRelays = (a, b) => Array.isArray(a) && a.length === b.length && b.every(r => a.includes(r));

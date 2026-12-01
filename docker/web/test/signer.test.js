@@ -258,7 +258,7 @@ test('connected apps can be renamed, and the label shows in the activity', async
 
 test('an install on the old default relays moves to the new ones; a list of your own stays', () => {
   const {DEFAULT_RELAYS} = require('../lib/signer');
-  assert.deepEqual(DEFAULT_RELAYS, ['wss://relay.primal.net', 'wss://nos.lol', 'wss://nostr.wine']);
+  assert.deepEqual(DEFAULT_RELAYS, ['wss://relay.primal.net', 'wss://nos.lol', 'wss://bitcoiner.social']);
   const open = relays => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-relays-'));
     fs.writeFileSync(path.join(dir, 'nostr.json'), JSON.stringify({secretKey: '', names: [], relays, connections: {}}));

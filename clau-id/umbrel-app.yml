@@ -37,9 +37,8 @@ support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
   New default relays for the Nostr signer: relay.primal.net, nos.lol and
-  nostr.wine. If yours were still the old defaults (relay.nsec.app,
+  bitcoiner.social. If yours were still the old defaults (relay.nsec.app,
   relay.damus.io), Clau switches them; a list you changed stays as it is.
-  nostr.wine is a paid relay, so it only helps if your key is a member.
 
 dependencies: []
 path: ""
