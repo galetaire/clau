@@ -1,0 +1,15 @@
+{
+  "npub": "npub1test",
+  "sealed": {
+    "v": 1,
+    "kdf": {
+      "N": 131072,
+      "r": 8,
+      "p": 1,
+      "salt": "UARYkGga9qWR5hTl0Yh9Ng=="
+    },
+    "iv": "P3XiiBVSgML9oBEe",
+    "tag": "PrCGXyxTd5cgfXa8Cp5cIw==",
+    "data": "PqDYz+A+IzhV/oq2gKjzzQV/6AYJXZpwh+U5/GLAeLymdVANLg3Z7oaVuHdwxcei+jz4ECeHbTP4Sj9XmI/iHzd3LRCVwdaAnGgjq8Kt2xNo1CBbYWezjc3kRaI1Joor1397cFmAbL28v353RXdt/IWACnhDExADxB8N2glC4OKlFU2IzclEvIeQuBGGpBZ+AIB2DssQqhe9Gafw+iRoSGb9SwGJahM7ODCOHoFsy0et0HFUgBv03lZOq8xfhsf770GWiydpAZBrCnRI/au3NfbPugjmqTshOcp7BFSQjVGnBISrPF6qHr+SiktTAuWrPrSIywKg0oPuCTI3Vufc86MslGY0uvSweFN4mwX/3tMJWx+yL+yuQjNLgm1S5xa5e+wa1fmu98bUajT0EF9uJ5i3YQUAUyCPBkzEolzzgRKNwEaDCeg+13040I7Curd+q0h9fLU4i8ydwvGTK9SG6JupElI9dugT8FxIMFCOM3PH9ZnIWHqJIYJifBVESex0Poad"
+  }
+}

@@ -296,7 +296,6 @@ const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slic
 
 async function nostrInfo() {
   const nostr = await api('GET', '/api/nostr/info');
-  if (nostr.sealed) throw new Error('Your Nostr key is locked, as after every restart. Open Clau’s setup page on your Umbrel and unlock it with its password.');
   if (!nostr.enabled) throw new Error('Clau’s Nostr signer isn’t set up. Add a key and a name in Clau’s setup page.');
   return nostr;
 }
@@ -354,108 +353,6 @@ async function showApprovalById() {
   }
 }
 
-// Several names: whose passkey is on this device?
-const namePicker = names => (names.length > 1 ? `<label for="approve-as">Use the passkey of</label>
-  <select id="approve-as">${names.map(n => `<option>${esc(n)}</option>`).join('')}</select>` : '');
-
-// Sign this challenge as the picked name: a version 1 sign-in at Clau itself.
-// Returns the response for Clau's server to check
-async function signAtClau(names, challenge) {
-  const select = document.getElementById('approve-as');
-  const name = select ? select.value : names[0];
-  const {records} = await deviceRecords(name);
-  if (!records.length) {
-    throw new Error(`${name} has no passkey on this ID manager yet. Add one first, from Clau’s home page${names.length > 1 ? ', or pick another name' : ''}.`);
-  }
-  const signed = await signIn({version: 1, domain: name, challenge, callbackUrl: `${location.origin}/`}, records);
-  return new URL(signed).hash.slice(1);
-}
-
-const passkeyError = e => (e.name === 'NotAllowedError' ? 'Cancelled, or none of this name’s passkeys is on this device.' : e.message);
-
-// #/confirm?id=…: something asked for on the setup page that takes a passkey
-// or the Nostr key's password (and, to set one, a new password)
-async function showConfirm() {
-  const stop = blocker();
-  if (stop) return fail('Can’t confirm here', stop);
-  const id = new URLSearchParams(location.hash.slice(location.hash.indexOf('?') + 1)).get('id') || '';
-  let request;
-  try {
-    request = await api('GET', `/api/confirm?id=${encodeURIComponent(id)}`);
-  } catch (e) {
-    return fail('Nothing to confirm', esc(e.message));
-  }
-  const {proofs} = request;
-  if (!proofs.length) return fail('Nothing to confirm', 'Clau can’t do this right now. Start again from its setup page.');
-  const passwordOnly = proofs.length === 1 && proofs[0] === 'password';
-  // The username is for password managers, to tell this password from others
-  const passwordField = `<label for="password">${request.newPassword ? 'Current password' : 'Password'}</label>
-    <input id="password" type="password" autocomplete="current-password">`;
-  render(`<p class="eyebrow">Clau’s setup page asks</p>
-    <h1>${esc(request.title)}</h1>
-    ${request.text.map(line => `<p>${esc(line)}</p>`).join('')}
-    <p class="warn">Only continue if you just asked for this on Clau’s setup page.</p>
-    <form id="confirm-form" class="stack" novalidate>
-      <input type="text" name="username" autocomplete="username" value="Clau Nostr key" hidden>
-      ${request.newPassword ? `<label for="new-password">New password</label>
-        <span class="hint">At least 12 characters. Four or five random words are strong and easy to type.</span>
-        <input id="new-password" type="password" autocomplete="new-password">
-        <label for="new-password-2">New password again</label>
-        <input id="new-password-2" type="password" autocomplete="new-password">` : ''}
-      ${passwordOnly ? passwordField : ''}
-      ${proofs.includes('passkey') ? namePicker(request.names) : ''}
-      <div class="actions"><button type="submit" class="primary" data-proof="${esc(proofs[0])}">${esc(request.button)}${proofs[0] === 'passkey' ? ' with passkey' : ''}</button>
-        <button type="button" id="deny">Cancel</button></div>
-      ${proofs.includes('passkey') && proofs.includes('password') ? `<details><summary>Use the password instead</summary><div class="stack">
-        ${passwordField}
-        <div class="actions"><button type="submit" data-proof="password">${esc(request.button)} with password</button></div></div></details>` : ''}
-    </form>
-    <div id="confirm-error"></div>`);
-  const value = field => (document.getElementById(field) || {value: ''}).value;
-  if (passwordOnly && !request.newPassword) document.getElementById('password').focus();
-  document.getElementById('deny').onclick = async () => {
-    await api('POST', '/api/confirm/deny', {id}).catch(() => {});
-    render('<h1>Cancelled</h1><p class="muted">Nothing was changed.</p>');
-  };
-  document.getElementById('confirm-form').onsubmit = async event => {
-    event.preventDefault();
-    // Enter in the password field uses the password, not the first button
-    const typed = document.activeElement && document.activeElement.id === 'password';
-    const proof = typed ? 'password' : event.submitter.dataset.proof;
-    const buttons = [...event.target.querySelectorAll('button')];
-    const error = document.getElementById('confirm-error');
-    error.innerHTML = '';
-    for (const button of buttons) button.disabled = true;
-    try {
-      const answer = {id};
-      if (request.newPassword) {
-        answer.newPassword = value('new-password');
-        if (answer.newPassword !== value('new-password-2')) throw new Error('The two new passwords are different.');
-        if ([...answer.newPassword].length < 12) throw new Error('Use at least 12 characters.');
-      }
-      if (proof === 'password') {
-        answer.password = value('password');
-        if (!answer.password) throw new Error('Enter the password.');
-      } else if (proof === 'passkey') {
-        answer.response = await signAtClau(request.names, request.challenge);
-      }
-      const result = await api('POST', '/api/confirm', answer);
-      if (!result.ok) throw new Error(result.reason);
-      if (result.nsec) {
-        return render(`<h1>Your Nostr secret key</h1>
-          <p class="warn">Keep it somewhere safe, such as a password manager, then close this page. Anyone who has it can
-            post as you, forever.</p>
-          <div class="record"><div class="record-row"><span class="label">nsec</span><code class="value">${esc(result.nsec)}</code>
-            <button type="button" class="copy" data-copy="${esc(result.nsec)}">Copy</button></div></div>`);
-      }
-      render('<h1>Done</h1><p class="ok">Confirmed. You can close this page and go back to Clau’s setup page.</p>');
-    } catch (e) {
-      for (const button of buttons) button.disabled = false;
-      error.innerHTML = `<p class="error">${esc(passkeyError(e))}</p>`;
-    }
-  };
-}
-
 function showApproval(approval) {
   const client = approval.app || {};
   const appName = client.name || 'An app';
@@ -469,7 +366,8 @@ function showApproval(approval) {
   render(`${header}
     <p>Once connected, the app can sign any event and encrypt or decrypt messages as <strong>${esc(nostrNames(approval))}</strong>
       (<code>${esc(shortKey(approval.npub))}</code>), until you remove it in Clau’s setup page.</p>
-    ${namePicker(approvalNames(approval))}
+    ${approvalNames(approval).length > 1 ? `<label for="approve-as">Approve with the passkey of</label>
+      <select id="approve-as">${approvalNames(approval).map(n => `<option>${esc(n)}</option>`).join('')}</select>` : ''}
     <div class="actions"><button type="button" class="primary" id="approve">Approve with passkey</button>
       <button type="button" id="deny">${approval.type === 'link' ? 'Cancel' : 'Deny'}</button></div>`);
   document.getElementById('deny').onclick = async () => {
@@ -480,7 +378,15 @@ function showApproval(approval) {
     const button = event.currentTarget;
     button.disabled = true;
     try {
-      const result = await api('POST', '/api/nostr/approve', {id: approval.id, response: await signAtClau(approvalNames(approval), approval.challenge)});
+      const select = document.getElementById('approve-as');
+      const name = select ? select.value : approvalNames(approval)[0];
+      const {records} = await deviceRecords(name);
+      if (!records.length) {
+        throw new Error(`${name} has no passkey on this ID manager yet. Add one first, from Clau’s home page${approvalNames(approval).length > 1 ? ', or pick another name' : ''}.`);
+      }
+      // A version 1 sign-in at Clau itself as one of the key's names, bound to this approval's challenge
+      const signed = await signIn({version: 1, domain: name, challenge: approval.challenge, callbackUrl: `${location.origin}/`}, records);
+      const result = await api('POST', '/api/nostr/approve', {id: approval.id, response: new URL(signed).hash.slice(1)});
       if (!result.ok) throw new Error(result.reason);
       if (result.bunker) {
         return render(`<h1>Your connection link</h1>
@@ -493,7 +399,8 @@ function showApproval(approval) {
         use your Nostr key. Go back to it.</p>`);
     } catch (e) {
       button.disabled = false;
-      app.insertAdjacentHTML('beforeend', `<p class="error">${esc(passkeyError(e))}</p>`);
+      const reason = e.name === 'NotAllowedError' ? 'Cancelled, or none of this name’s passkeys is on this device.' : e.message;
+      app.insertAdjacentHTML('beforeend', `<p class="error">${esc(reason)}</p>`);
     }
   };
 }
@@ -531,7 +438,6 @@ async function route() {
   try {
     if (location.pathname === '/check') return await showCheck();
     if (location.hash.startsWith('#/login')) return await showLogin();
-    if (location.hash.startsWith('#/confirm')) return await showConfirm();
     if (location.hash.startsWith('#/nostr/approve')) return await showApprovalById();
     if (location.hash.startsWith('#/nostr')) return await showNostr();
     if (location.hash.startsWith('#/register')) {

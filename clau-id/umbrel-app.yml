@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.7.0"
+version: "0.8.0"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -21,7 +21,7 @@ description: >-
 
   Clau can also keep your Nostr key and sign for your Nostr apps as a remote
   signer (NIP-46 "bunker"). You approve each app with the same passkey, and
-  the key never leaves your Umbrel. A password can encrypt it there.
+  the key never leaves your Umbrel.
 
 
   Clau's sign-in pages need HTTPS that your browser trusts, at a name of
@@ -36,15 +36,14 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  Encrypt your Nostr key with a password, on the Nostr page: a copy of Clau's
-  files or backups is then useless without it. Clau asks for the password after
-  each restart or update, and your Nostr apps can't sign until you enter it.
-  Back up your nsec first: a forgotten password can't be recovered.
+  Clau's setup page now has its own password, on top of your Umbrel login. You
+  choose it the first time you open the page, and can change it in Settings.
 
 
-  Showing, replacing or removing the key, changing its names, and changing the
-  sign-in address or the resolver now ask for your passkey or that password, on
-  your sign-in page. The nsec only appears there.
+  This replaces what 0.7.0 added: no passkey confirmations for the Nostr key,
+  and no password to unlock it after each restart. If you set a key password
+  in 0.7.0, enter it once to log in: it becomes Clau's password, and the key is
+  stored without encryption again.
 
 dependencies: []
 path: ""

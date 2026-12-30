@@ -9,7 +9,7 @@
   <!-- Before the page draws, so it doesn't flash the wrong theme -->
   <script src="/assets/theme.js"></script>
 </head>
-<body class="setup">
+<body class="setup logged-out">
   <div class="shell">
     <header class="mobile-bar">
       <button type="button" class="menu-button" id="menu-button" aria-label="Open menu" aria-expanded="false" aria-controls="side">
@@ -41,12 +41,14 @@
       <div class="side-foot">
         <div class="side-status" id="side-status"></div>
         <button type="button" class="theme-toggle" data-theme-toggle></button>
+        <button type="button" class="theme-toggle" id="logout">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h5v16h-5M10 8l-4 4 4 4M6 12h9"/></svg>Log out
+        </button>
       </div>
     </aside>
 
     <main id="app" tabindex="-1" aria-live="polite"><p class="muted">Loading…</p></main>
   </div>
-  <dialog id="confirm"></dialog>
   <div id="toast" role="status"></div>
   <script src="/assets/clau.js"></script>
   <script src="/assets/setup.js"></script>

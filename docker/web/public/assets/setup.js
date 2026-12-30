@@ -6,7 +6,36 @@
 // HTTPS address for that.
 const {esc, recordCard, bindCopy} = Clau;
 const app = document.getElementById('app');
-const api = (method, url, body) => Clau.api(method, url, body, {'X-Clau': '1'});
+
+// The session from Clau's password, kept for this tab only
+const session = {
+  get() {
+    try {
+      return sessionStorage.getItem('clau:session') || '';
+    } catch (e) {
+      return session.fallback || '';
+    }
+  },
+  set(token) {
+    session.fallback = token;
+    try {
+      if (token) sessionStorage.setItem('clau:session', token);
+      else sessionStorage.removeItem('clau:session');
+    } catch (e) {
+      // storage blocked: it lasts until the page reloads
+    }
+  },
+};
+
+async function api(method, url, body) {
+  try {
+    return await Clau.api(method, url, body, {'X-Clau': '1', 'X-Clau-Session': session.get()});
+  } catch (e) {
+    // Logged out meanwhile: half an hour unused, a restart or a new password
+    if (e.status === 401 && !document.body.classList.contains('logged-out')) showLogin('You were logged out. Enter the password to go on.');
+    throw e;
+  }
+}
 let settings = null;
 let nostrState = null;
 // Your names (settings.names, kept on the Umbrel): what the resolver sees for
@@ -237,95 +266,6 @@ function bindNames() {
   }
 }
 
-// ---------- confirmations ----------
-//
-// With the Nostr key protected, some changes answer {confirm: {id, url, title}}
-// instead of being made: a passkey or the key's password confirms them on
-// Clau's HTTPS pages, on this device or another. This page waits, then shows
-// the new state.
-
-// Runs request() and resolves to its result, or, if it had to be confirmed, to
-// {confirmed: true}, or to null if it was cancelled or expired.
-// asks: a confirmation is expected, so open its window in the click itself
-async function withProof(request, asks) {
-  const win = asks ? window.open('about:blank', '_blank') : null;
-  let result;
-  try {
-    result = await request();
-  } catch (e) {
-    if (win) win.close();
-    throw e;
-  }
-  if (!result.confirm) {
-    if (win) win.close();
-    return result;
-  }
-  const {id, url, title, here} = result.confirm;
-  if (win) win.location = url;
-  const dialog = document.getElementById('confirm');
-  dialog.dataset.id = id;
-  dialog.innerHTML = `<h2>${esc(title)}</h2>
-    <p>Continue on Clau’s sign-in page${win ? ', which just opened' : ''}. This page carries on by itself.</p>
-    <p class="note">To use another device, such as the phone with your passkey, open this link there within 10 minutes:</p>
-    <div class="record"><div class="record-row"><span class="label">Link</span><code class="value">${esc(url)}</code>
-      <button type="button" class="copy" data-copy="${esc(url)}">Copy</button></div></div>
-    ${here ? `<details class="remove"><summary>Does that page not open?</summary>
-      <form id="confirm-here" class="stack" novalidate>
-        <label for="confirm-password">The key’s password</label>
-        <span class="hint">Only for when the sign-in page is broken: from this page, the password crosses your network unencrypted.</span>
-        <div class="row"><input id="confirm-password" type="password" autocomplete="off"><button type="submit">Continue</button></div>
-        <p class="error" id="confirm-here-error" hidden></p>
-      </form></details>` : ''}
-    <div class="actions"><a class="button primary" href="${esc(url)}" target="_blank" rel="noopener">Open the page</a>
-      <button type="button" id="confirm-cancel">Cancel</button></div>`;
-  bindCopy(dialog);
-  // Cancel or Escape ends the wait at once. (Not the dialog's close event: it
-  // comes late while the tab is hidden, and could end the next request instead)
-  const cancelled = new Promise(resolve => {
-    const cancel = () => {
-      dialog.close();
-      api('POST', '/api/confirm/cancel', {id}).catch(() => {});
-      resolve({state: 'denied'});
-    };
-    document.getElementById('confirm-cancel').onclick = cancel;
-    dialog.oncancel = event => {
-      event.preventDefault();
-      cancel();
-    };
-  });
-  const form = document.getElementById('confirm-here');
-  if (form) {
-    form.onsubmit = async event => {
-      event.preventDefault();
-      const button = form.querySelector('button');
-      const error = document.getElementById('confirm-here-error');
-      button.disabled = true;
-      error.hidden = true;
-      try {
-        const answer = await api('POST', '/api/confirm', {id, password: document.getElementById('confirm-password').value});
-        if (!answer.ok) throw new Error(answer.reason);
-      } catch (e) {
-        error.textContent = e.message;
-        error.hidden = false;
-      }
-      button.disabled = false;
-    };
-  }
-  dialog.showModal();
-  let state = {state: 'pending'};
-  while (['pending', 'running'].includes(state.state)) {
-    state = await Promise.race([cancelled, new Promise(resolve => setTimeout(resolve, 1500))
-      // Unreachable for a moment: ask again
-      .then(() => api('GET', `/api/confirm?id=${id}`)).catch(() => state)]);
-  }
-  // Denied on the other page looks the same, with this dialog still open
-  if (dialog.open && dialog.dataset.id === id) dialog.close();
-  if (state.state === 'done') return {confirmed: true};
-  if (state.state === 'failed') throw new Error(state.error);
-  toast(state.state === 'expired' ? 'Not confirmed in time. Nothing was changed.' : 'Cancelled. Nothing was changed.');
-  return null;
-}
-
 // ---------- Nostr ----------
 
 function keyForms(replacing) {
@@ -370,22 +310,8 @@ function nostrPage(n) {
       ${keyForms(false)}
     </section></div>`;
   }
-  if (n.sealed) {
-    return `${head}<div id="nostr" class="page-body"><section class="panel">
-      <h2 class="row-head flush">Your key is locked ${statusPill('warn', 'Apps can’t sign')}</h2>
-      <p>Clau restarted. Enter the key’s password so your Nostr apps can sign again. Login with Handshake works meanwhile.</p>
-      ${n.npub ? `<div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code></div></div>` : ''}
-      <div class="actions"><button type="button" class="primary" data-nostr="unlock">Unlock</button></div>
-    </section></div>`;
-  }
   const suggestions = names().filter(name => !n.names.includes(name));
   return `${head}<div id="nostr" class="page-body">
-    ${n.encrypted ? '' : `<section class="panel">
-      <h2 class="row-head flush">Encrypt the key with a password ${statusPill('warn', 'Not encrypted')}</h2>
-      <p>The key is stored readable in Clau’s data folder: anyone who reaches your Umbrel’s files or backups can copy it.
-        With a password, a copy is useless to them. Clau then asks for the password after each restart or update.</p>
-      <div class="actions"><button type="button" class="primary" data-nostr="password">Set a password</button></div>
-    </section>`}
     <section class="panel">
       <h2>Key</h2>
       <div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code>
@@ -443,13 +369,9 @@ function nostrPage(n) {
     </section>
 
     <section class="panel">
-      <h2 class="row-head flush">Back up, replace or remove the key ${n.encrypted ? statusPill('ok', 'Encrypted')
-        : n.isProtected ? statusPill('ok', 'Asks for your passkey') : statusPill('warn', 'Not protected yet')}</h2>
-      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.
-        ${n.isProtected ? `These actions ask for ${n.encrypted ? `${n.names.length ? 'the passkey of one of the names above, or ' : ''}the password` : 'the passkey of one of the names above'}, and so do changes to those names, to the sign-in address and to the resolver.`
-        : 'Set a password or add a name above: until then, anyone who can open this page can take the key.'}</p>
+      <h2>Back up, replace or remove the key</h2>
+      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.</p>
       <div class="actions"><button type="button" data-nostr="export">Show the nsec</button>
-        ${n.encrypted ? '<button type="button" data-nostr="password">Change the password</button>' : ''}
         <button type="button" data-nostr="remove">Remove the key from Clau</button></div>
       <div id="nostr-export"></div>
       <details class="remove">
@@ -461,11 +383,9 @@ function nostrPage(n) {
   </div>`;
 }
 
-async function nostrAction(request, message, asks = false) {
+async function nostrAction(request, message) {
   try {
-    const result = await withProof(request, asks);
-    if (!result) return;
-    nostrState = result.confirmed ? await api('GET', '/api/nostr') : result;
+    nostrState = await request();
     render();
     if (message) toast(message);
   } catch (e) {
@@ -476,25 +396,17 @@ async function nostrAction(request, message, asks = false) {
 function bindNostr() {
   const panel = document.getElementById('nostr');
   if (!panel) return;
-  for (const button of panel.querySelectorAll('[data-nostr="unlock"]')) {
-    button.onclick = () => nostrAction(() => api('POST', '/api/nostr/unlock'), 'Unlocked. Your apps can sign again.', true);
-  }
-  for (const button of panel.querySelectorAll('[data-nostr="password"]')) {
-    button.onclick = () => nostrAction(() => api('POST', '/api/nostr/password'), 'Password set. The key is encrypted.', true);
-  }
   for (const button of panel.querySelectorAll('[data-nostr="generate"]')) {
     button.onclick = () => {
-      // Protected: the passkey page explains it and asks
-      if (nostrState.hasKey && !nostrState.isProtected && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.', nostrState.isProtected);
+      if (nostrState.hasKey && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.');
     };
   }
   for (const form of panel.querySelectorAll('#nostr-import')) {
     form.onsubmit = event => {
       event.preventDefault();
-      if (nostrState.hasKey && !nostrState.isProtected && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
-      const nsec = form.querySelector('#nsec').value;
-      nostrAction(() => api('POST', '/api/nostr/key', {nsec}), 'Key imported.', nostrState.isProtected);
+      if (nostrState.hasKey && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key', {nsec: form.querySelector('#nsec').value}), 'Key imported.');
     };
   }
   const settingsForm = document.getElementById('nostr-settings');
@@ -512,28 +424,20 @@ function bindNostr() {
       event.preventDefault();
       const name = Clau.cleanName(document.getElementById('nostr-name').value);
       if (!name) return;
-      // The first name shows that its passkey works; later ones take a current name's, or the password
-      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`, !nostrState.names.includes(name));
+      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`);
     };
   }
   for (const button of panel.querySelectorAll('[data-nostr-forget]')) {
     button.onclick = () => {
       const name = button.dataset.nostrForget;
-      if (!nostrState.isProtected && !confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
-      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`, nostrState.isProtected && nostrState.names.length > 1);
+      if (!confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
+      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`);
     };
   }
   const exportButton = panel.querySelector('[data-nostr="export"]');
   if (exportButton) {
     exportButton.onclick = async () => {
-      let nsec;
-      try {
-        // Protected: the nsec appears on the HTTPS page, never here
-        ({nsec} = (await withProof(() => api('POST', '/api/nostr/key/export'), nostrState.isProtected)) || {});
-      } catch (e) {
-        return toast(e.message, true);
-      }
-      if (!nsec) return;
+      const {nsec} = await api('POST', '/api/nostr/key/export');
       document.getElementById('nostr-export').innerHTML = `<div class="record"><div class="record-row"><span class="label">nsec</span>
         <code class="value">${esc(nsec)}</code><button type="button" class="copy" data-copy="${esc(nsec)}">Copy</button></div></div>`;
       bindCopy(document.getElementById('nostr-export'));
@@ -542,8 +446,8 @@ function bindNostr() {
   const removeButton = panel.querySelector('[data-nostr="remove"]');
   if (removeButton) {
     removeButton.onclick = () => {
-      if (!nostrState.isProtected && !confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.', nostrState.isProtected);
+      if (!confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.');
     };
   }
   // Rename in place: the name becomes a text field until saved or cancelled
@@ -577,6 +481,106 @@ function bindNostr() {
   }
 }
 
+// ---------- login ----------
+
+// Leaves nothing of the setup page behind on the screen
+async function showLogin(message = '') {
+  session.set('');
+  document.body.classList.add('logged-out');
+  settings = null;
+  nostrState = null;
+  for (const name of Object.keys(checks)) delete checks[name];
+  document.title = 'Clau';
+  let status;
+  try {
+    status = await api('GET', '/api/login');
+  } catch (e) {
+    app.innerHTML = `<section class="panel login-panel"><p class="error">${esc(e.message)}</p></section>`;
+    return;
+  }
+  const first = status.needsPassword;
+  app.innerHTML = `<section class="panel login-panel">
+    <img src="/assets/icon.png" alt="" width="56" height="56">
+    <h1>${first ? 'Choose a password for Clau' : 'Log in to Clau'}</h1>
+    ${message ? `<p class="muted">${esc(message)}</p>` : ''}
+    ${first ? '<p>Clau’s setup page asks for it from now on, on top of your Umbrel login. Use one you don’t use elsewhere, and keep it in your password manager.</p>' : ''}
+    ${status.encryptedKey ? `<p>Enter the password you set for your Nostr key. It becomes Clau’s password, and Clau goes back to storing the key
+      without encryption, so your apps can sign without unlocking it after each restart.</p>` : ''}
+    <form id="login" class="stack" novalidate>
+      <input type="text" name="username" autocomplete="username" value="Clau" hidden>
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="${first ? 'new-password' : 'current-password'}">
+      ${first ? '<label for="login-again">Password again</label><input id="login-again" type="password" autocomplete="new-password">' : ''}
+      <div class="actions"><button type="submit" class="primary">${first ? 'Save and continue' : 'Log in'}</button></div>
+    </form>
+    <div id="login-error"></div>
+    ${first || status.encryptedKey ? '' : `<details class="remove"><summary>Forgot it?</summary>
+      <p class="note">On the Umbrel’s terminal, delete the file <code>login.json</code> in Clau’s data folder, usually
+        <code>~/umbrel/app-data/clau-id/data</code>, and reload this page to choose a new one.</p></details>`}
+  </section>`;
+  const password = document.getElementById('login-password');
+  password.focus();
+  document.getElementById('login').onsubmit = async event => {
+    event.preventDefault();
+    const button = event.target.querySelector('button');
+    const error = document.getElementById('login-error');
+    button.disabled = true;
+    error.innerHTML = '';
+    try {
+      if (first && password.value !== document.getElementById('login-again').value) throw new Error('The two passwords are different.');
+      const result = await api('POST', first ? '/api/login/create' : '/api/login', {password: password.value});
+      session.set(result.session);
+    } catch (e) {
+      button.disabled = false;
+      error.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+      return;
+    }
+    // The records' lookups can take a few seconds
+    app.innerHTML = '<p class="muted login-panel">Loading…</p>';
+    await start().catch(e => showLogin(e.message));
+  };
+}
+
+document.getElementById('logout').onclick = async () => {
+  await api('POST', '/api/logout').catch(() => {});
+  setMenu(false);
+  showLogin();
+};
+
+function passwordPanel() {
+  return `<section class="panel">
+    <h2>Clau’s password</h2>
+    <p>Asked for when you open this page, and after half an hour without using it. Your sign-in pages don’t ask for it: they use your passkeys.</p>
+    <form id="password" class="stack" novalidate>
+      <input type="text" name="username" autocomplete="username" value="Clau" hidden>
+      <label for="password-now">Current password</label>
+      <input id="password-now" type="password" autocomplete="current-password">
+      <label for="password-new">New password</label>
+      <input id="password-new" type="password" autocomplete="new-password">
+      <label for="password-again">New password again</label>
+      <input id="password-again" type="password" autocomplete="new-password">
+      <div class="actions"><button type="submit">Change password</button></div>
+    </form>
+  </section>`;
+}
+
+function bindPassword() {
+  const form = document.getElementById('password');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const value = id => document.getElementById(id).value;
+    if (value('password-new') !== value('password-again')) return toast('The two new passwords are different.', true);
+    try {
+      const result = await api('POST', '/api/login/change', {password: value('password-now'), newPassword: value('password-new')});
+      session.set(result.session);
+      form.reset();
+      toast('Password changed. Any other open Clau page was logged out.');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+}
+
 // ---------- Settings ----------
 
 function settingsPage() {
@@ -592,11 +596,6 @@ function settingsPage() {
         <label for="resolver">Handshake resolver</label>
         <span class="hint">Where Clau looks up your records. The default is Dit on this Umbrel.</span>
         <input id="resolver" value="${esc(s.resolver)}" autocomplete="off" spellcheck="false">
-        ${s.confirmed ? `<p class="warn">Clau’s settings file was changed outside this page. Passkeys are still checked with what you confirmed:
-          <code>https://${esc(s.confirmed.hostname)}</code> and <code>${esc(s.confirmed.resolver)}</code>. If you didn’t change it, someone
-          reached your Umbrel’s files. Enter those values and save to put them back.</p>` : ''}
-        ${s.sealed ? '<p class="note">To change these, first unlock your Nostr key on the <a href="#/nostr">Nostr page</a>.</p>'
-          : s.isProtected ? '<p class="note">Changing these takes your passkey or the key’s password: they decide which passkeys Clau believes, and those protect your Nostr key.</p>' : ''}
         <div class="actions"><button type="submit" class="primary">Save</button></div>
       </form>
     </section>
@@ -610,25 +609,23 @@ function settingsPage() {
         <li>Make sure each device you sign in from trusts DANE sites: Dit’s DANE proxy, or Fingertip on a computer.</li>
         <li>Open <a href="https://${esc(s.hostname)}/" target="_blank" rel="noopener">https://${esc(s.hostname)}</a>. It should load without a certificate warning.</li>
       </ol>
-    </section>` : ''}`;
+    </section>` : ''}
+
+    ${passwordPanel()}`;
 }
 
 function bindSettings() {
+  bindPassword();
   const form = document.getElementById('settings');
   if (!form) return;
   form.onsubmit = async event => {
     event.preventDefault();
     const hostname = document.getElementById('hostname').value;
     const first = !settings.hostname;
-    const resolver = document.getElementById('resolver').value;
-    const newAddress = Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname;
-    if (settings.hostname && !settings.isProtected && newAddress &&
+    if (settings.hostname && Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname &&
         !confirm('Passkeys and records made for the old address stop working. Change it anyway?')) return;
     try {
-      const result = await withProof(() => api('PUT', '/api/settings', {hostname, resolver}),
-        settings.isProtected && (newAddress || resolver.trim() !== settings.resolver));
-      if (!result) return;
-      settings = result.confirmed ? await api('GET', '/api/settings') : result;
+      settings = await api('PUT', '/api/settings', {hostname, resolver: document.getElementById('resolver').value});
       // Records depend on the address: check every name again
       for (const name of Object.keys(checks)) delete checks[name];
       render();
@@ -666,12 +663,10 @@ function overviewPage() {
       <a class="tile" href="#/nostr">
         <span class="tile-label">Nostr signer</span>
         ${!n || !n.hasKey ? `<strong>Off</strong>${statusPill('todo', 'No key')}<span class="note">Keep your Nostr key here and sign with your passkey.</span>`
-          : n.sealed ? `<strong>Locked</strong>${statusPill('warn', 'Enter the password')}<span class="note">Your Nostr apps can’t sign until then.</span>`
           : `<strong class="name">${esc(shortKey(n.npub))}</strong>
             <span class="tile-pills">${n.relayStatus.length ? relaysPill(n) : ''}
               ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 app' : `${n.connections.length} apps`)}
-              ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'Add a name')}
-              ${n.encrypted ? '' : statusPill('warn', 'Not encrypted')}</span>`}
+              ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'Add a name')}</span>`}
       </a>
     </div>`;
 }
@@ -692,10 +687,11 @@ function sideStatus() {
   const n = nostrState;
   el.innerHTML = `<span class="dot ${settings.hostname ? 'ok' : 'todo'}"></span>
     <span><strong>${esc(settings.hostname || 'No address yet')}</strong>
-    <span class="detail">${n && n.sealed ? 'Nostr signer locked' : n && n.hasKey ? `Nostr signer on · ${n.connections.length} ${n.connections.length === 1 ? 'app' : 'apps'}` : 'Nostr signer off'}</span></span>`;
+    <span class="detail">${n && n.hasKey ? `Nostr signer on · ${n.connections.length} ${n.connections.length === 1 ? 'app' : 'apps'}` : 'Nostr signer off'}</span></span>`;
 }
 
 function render() {
+  if (document.body.classList.contains('logged-out')) return; // meanwhile
   const page = currentPage();
   app.innerHTML = page.html();
   document.title = `${page.title} · Clau`;
@@ -719,17 +715,20 @@ menuButton.onclick = () => setMenu(!side.classList.contains('open'));
 
 window.addEventListener('hashchange', async () => {
   setMenu(false);
-  // Fresh numbers for the overview and the signer, and whether the key is locked
-  if (currentPage().nav === 'settings') settings = await api('GET', '/api/settings').catch(() => settings);
+  if (document.body.classList.contains('logged-out')) return;
+  // Fresh numbers for the overview and the signer
   if (currentPage().nav === 'nostr' || currentPage().nav === 'overview') {
     nostrState = await api('GET', '/api/nostr').catch(() => nostrState);
+    // It may have answered that the session is over
+    if (document.body.classList.contains('logged-out')) return;
   }
   render();
   window.scrollTo(0, 0);
   app.focus({preventScroll: true});
 });
 
-(async () => {
+// After logging in, or on loading the page with a session
+async function start() {
   try {
     [settings, nostrState] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/nostr').catch(() => null)]);
     // New install: start with the address
@@ -737,9 +736,17 @@ window.addEventListener('hashchange', async () => {
     // The one name an older version remembered in this browser joins the list
     const legacy = legacyName();
     if (legacy && !names().includes(legacy)) settings = await api('POST', '/api/names', {name: legacy}).catch(() => settings);
+    document.body.classList.remove('logged-out');
     render();
     if (settings.hostname) await checkAll();
   } catch (e) {
-    app.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    if (!document.body.classList.contains('logged-out')) app.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+    else throw e;
   }
+}
+
+(async () => {
+  if (!session.get()) return showLogin();
+  // An expired session goes back to the login; anything else is shown there
+  await start().catch(e => showLogin(e.status === 401 ? '' : e.message));
 })();

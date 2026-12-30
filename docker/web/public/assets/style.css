@@ -186,8 +186,10 @@ details.name-item .name-actions { padding-bottom: 18px; border-top: 1px solid va
 form.rename { flex-wrap: wrap; }
 form.rename input { flex: 1 1 180px; }
 
-/* waiting for a passkey (setup page) */
-dialog#confirm { width: min(560px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: 16px;
-  background: var(--surface); color: var(--text); }
-dialog#confirm::backdrop { background: rgb(0 0 0 / .5); }
-dialog#confirm code.value { overflow-wrap: anywhere; }
+/* Clau's own login, before the setup page */
+body.logged-out .side, body.logged-out .mobile-bar { display: none; }
+body.logged-out .shell { display: block; background: var(--bg); }
+body.setup.logged-out main { min-height: 100vh; align-items: center; justify-content: center; }
+body.setup.logged-out main > .login-panel { max-width: 440px; }
+.login-panel img { border-radius: 12px; display: block; margin-bottom: 14px; }
+.login-panel details { margin-top: 16px; }
