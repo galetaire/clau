@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.6.3"
+version: "0.7.0"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -36,9 +36,11 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  New default relays for the Nostr signer: relay.primal.net, nos.lol and
-  bitcoiner.social. If yours were still the old defaults (relay.nsec.app,
-  relay.damus.io), Clau switches them; a list you changed stays as it is.
+  Your passkey now protects your Nostr key. Showing, replacing or removing the
+  key, changing its names, and changing the sign-in address or the resolver ask
+  for the passkey of one of the key's names, on your sign-in page. The nsec
+  only appears there. If you can't use your passkey, see "If you can't use your
+  passkey" in the README.
 
 dependencies: []
 path: ""

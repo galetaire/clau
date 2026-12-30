@@ -49,7 +49,7 @@ the resolver it asks.
 The [Nostr signer](#nostr-signer), if you use it, is different: `nostr.json`
 holds your **Nostr secret key**, readable only by Clau, plus the apps you
 connected. It's in your Umbrel's backups. Keep your own copy of the nsec as
-well: the setup page shows it.
+well: Clau shows it after you confirm with your passkey.
 
 ## Setup
 
@@ -109,14 +109,47 @@ Clau's relays default to `wss://relay.primal.net`, `wss://nos.lol` and
 Apps that connect with their own `nostrconnect://` link are also answered on
 the relays they name.
 
+### The key is protected by your passkey
+
+Once the key has a name, the Umbrel login alone isn't enough to take it or to
+get around the passkey. These actions on the setup page open
+`https://id.galetaire/#/confirm`, where the passkey of one of the key's names
+confirms them (on that device or another):
+
+- showing, replacing or removing the key (the nsec appears on that HTTPS page,
+  never on the setup page);
+- adding or removing the key's names, since their passkeys approve apps. The
+  first name has to confirm with its own passkey, and the last one can't be
+  removed while there is a key;
+- changing the sign-in address or the resolver, which decide what passkeys
+  are checked against. A resolver that doesn't answer is refused.
+
+Everything else (relays, renaming or removing apps, checking names) needs no
+passkey.
+
+**If you can't use your passkey** (lost, or the sign-in page or the resolver
+stopped working), create a file named `unlock` in Clau's data folder, on the
+Umbrel's terminal:
+
+```
+touch ~/umbrel/app-data/clau-id/data/unlock
+```
+
+For 15 minutes Clau makes those changes without a passkey, and the nsec shows
+on the setup page. Delete the file when you're done. This is no weaker than
+the key itself, which is in the same folder: the lock protects against someone
+in your Umbrel session or another app calling Clau, not against someone who
+can read the Umbrel's files.
+
 ## Security
 
 - The setup page is behind the Umbrel login and only accepts connections
-  routed by Umbrel; changes need an `X-Clau` header. The public port (4750)
-  serves only the sign-in pages, a lookup limited to `_idmanager` and `_auth`
-  records, the test result, and the Nostr approval pages. Those do nothing
-  without your passkey; unapproved requests expire after 10 minutes and are
-  capped at 20.
+  routed by Umbrel; changes need an `X-Clau` header, and those that affect the
+  Nostr key [need your passkey](#the-key-is-protected-by-your-passkey). The
+  public port (4750) serves only the sign-in pages, a lookup limited to
+  `_idmanager` and `_auth` records, the test result, and the pages where you
+  approve apps and confirm changes. Those do nothing without your passkey;
+  unapproved requests expire after 10 minutes and are capped at 20.
 - The Nostr signer verifies each request's signature (BIP-340) before
   decrypting it, ignores requests more than 10 minutes old, and answers only
   apps you approved. Its cryptography is Node's own, plus a Schnorr

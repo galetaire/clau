@@ -282,7 +282,36 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     };
   }
 
+  // The 32-byte key in an nsec or hex, or an error to show
+  function parseKey(nsec) {
+    const text = String(nsec || '').trim();
+    const hex = /^nsec1/i.test(text) ? nostr.bech32Decode('nsec', text) : /^[0-9a-f]{64}$/i.test(text) ? text.toLowerCase() : null;
+    if (!hex) throw new Error('Enter your nsec (nsec1…) or the secret key in hex. Never your npub.');
+    const key = Buffer.from(hex, 'hex');
+    nostr.publicKey(key); // throws on an invalid key
+    return key;
+  }
+
+  // A clean, unique list of Handshake names
+  function cleanNames(names) {
+    const list = [];
+    for (const raw of Array.isArray(names) ? names : String(names).split(/[\s,]+/)) {
+      const clean = String(raw).trim().toLowerCase().replace(/\.$/, '');
+      if (!clean) continue;
+      if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(clean)) throw new Error(`"${clean.slice(0, 60)}" isn’t a Handshake name, like galetaire.`);
+      if (!list.includes(clean)) list.push(clean);
+    }
+    if (list.length > MAX_NAMES) throw new Error(`Up to ${MAX_NAMES} names for one key.`);
+    return list;
+  }
+
   return {
+    cleanNames,
+    // The npub an nsec belongs to, to show before replacing the key with it
+    npubOf: nsec => nostr.npub(nostr.publicKey(parseKey(nsec)).toString('hex')),
+    // What decides whether the key is protected, without the relays' state
+    identity: () => ({hasKey: !!store.secretKey, names: [...store.names], npub: store.secretKey ? nostr.npub(pubkey()) : ''}),
+
     start() {
       syncRelays();
     },
@@ -319,14 +348,11 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
           }
         }
       } else {
-        const text = String(nsec || '').trim();
-        const hex = /^nsec1/i.test(text) ? nostr.bech32Decode('nsec', text) : /^[0-9a-f]{64}$/i.test(text) ? text.toLowerCase() : null;
-        if (!hex) throw new Error('Enter your nsec (nsec1…) or the secret key in hex. Never your npub.');
-        key = Buffer.from(hex, 'hex');
-        nostr.publicKey(key); // throws on an invalid key
+        key = parseKey(nsec);
       }
-      // Apps were approved for the old key
-      store = {...store, secretKey: key.toString('hex'), connections: {}};
+      // Apps were approved for the old key. A first key starts with no names:
+      // nobody can have added theirs beforehand
+      store = {...store, secretKey: key.toString('hex'), names: store.secretKey ? store.names : [], connections: {}};
       approvals.clear();
       links.clear();
       save();
@@ -334,7 +360,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       pool.resubscribe();
     },
     removeKey() {
-      store = {...store, secretKey: '', connections: {}};
+      store = {...store, secretKey: '', names: [], connections: {}};
       approvals.clear();
       links.clear();
       save();
@@ -346,17 +372,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     // names: the whole list (or name: just one, as before 0.6.0)
     configure({name, names, relays}) {
       if (names === undefined && name !== undefined) names = name ? [name] : [];
-      if (names !== undefined) {
-        const list = [];
-        for (const raw of Array.isArray(names) ? names : String(names).split(/[\s,]+/)) {
-          const clean = String(raw).trim().toLowerCase().replace(/\.$/, '');
-          if (!clean) continue;
-          if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/.test(clean)) throw new Error(`"${clean.slice(0, 60)}" isn’t a Handshake name, like galetaire.`);
-          if (!list.includes(clean)) list.push(clean);
-        }
-        if (list.length > MAX_NAMES) throw new Error(`Up to ${MAX_NAMES} names for one key.`);
-        store.names = list;
-      }
+      if (names !== undefined) store.names = cleanNames(names);
       if (relays !== undefined) {
         const list = cleanRelays(Array.isArray(relays) ? relays : String(relays).split(/[\s,]+/));
         if (!list.length) throw new Error('Keep at least one relay.');

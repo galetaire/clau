@@ -237,6 +237,74 @@ function bindNames() {
   }
 }
 
+// ---------- passkey confirmations ----------
+//
+// With the Nostr key protected, some changes answer {confirm: {id, url, title}}
+// instead of being made: a passkey confirms them on Clau's HTTPS pages, on this
+// device or another. This page waits, then shows the new state.
+
+// Runs request() and resolves to its result, or, if it took a passkey, to
+// {confirmed: true}, or to null if it was cancelled or expired.
+// asks: a confirmation is expected, so open its window in the click itself
+async function withPasskey(request, asks) {
+  const win = asks ? window.open('about:blank', '_blank') : null;
+  let result;
+  try {
+    result = await request();
+  } catch (e) {
+    if (win) win.close();
+    throw e;
+  }
+  if (!result.confirm) {
+    if (win) win.close();
+    return result;
+  }
+  const {id, url, title} = result.confirm;
+  if (win) win.location = url;
+  const dialog = document.getElementById('confirm');
+  dialog.dataset.id = id;
+  dialog.innerHTML = `<h2>${esc(title)}</h2>
+    <p>Confirm with your passkey on Clau’s sign-in page${win ? ', which just opened' : ''}. This page carries on by itself.</p>
+    <p class="note">Is your passkey on another device? Open this link there, within 10 minutes:</p>
+    <div class="record"><div class="record-row"><span class="label">Link</span><code class="value">${esc(url)}</code>
+      <button type="button" class="copy" data-copy="${esc(url)}">Copy</button></div></div>
+    <details class="remove"><summary>Can’t use your passkey?</summary>
+      <p class="note">On the Umbrel’s terminal, create a file named <code>unlock</code> in Clau’s data folder. For 15 minutes, Clau
+        then makes these changes without a passkey:</p>
+      <code class="value">touch ~/umbrel/app-data/clau-id/data/unlock</code>
+      <p class="note">Then cancel here and try again.</p></details>
+    <div class="actions"><a class="button primary" href="${esc(url)}" target="_blank" rel="noopener">Open the page</a>
+      <button type="button" id="confirm-cancel">Cancel</button></div>`;
+  bindCopy(dialog);
+  // Cancel or Escape ends the wait at once. (Not the dialog's close event: it
+  // comes late while the tab is hidden, and could end the next request instead)
+  const cancelled = new Promise(resolve => {
+    const cancel = () => {
+      dialog.close();
+      api('POST', '/api/confirm/cancel', {id}).catch(() => {});
+      resolve({state: 'denied'});
+    };
+    document.getElementById('confirm-cancel').onclick = cancel;
+    dialog.oncancel = event => {
+      event.preventDefault();
+      cancel();
+    };
+  });
+  dialog.showModal();
+  let state = {state: 'pending'};
+  while (['pending', 'running'].includes(state.state)) {
+    state = await Promise.race([cancelled, new Promise(resolve => setTimeout(resolve, 1500))
+      // Unreachable for a moment: ask again
+      .then(() => api('GET', `/api/confirm?id=${id}`)).catch(() => state)]);
+  }
+  // Denied on the other page looks the same, with this dialog still open
+  if (dialog.open && dialog.dataset.id === id) dialog.close();
+  if (state.state === 'done') return {confirmed: true};
+  if (state.state === 'failed') throw new Error(state.error);
+  toast(state.state === 'expired' ? 'Not confirmed in time. Nothing was changed.' : 'Cancelled. Nothing was changed.');
+  return null;
+}
+
 // ---------- Nostr ----------
 
 function keyForms(replacing) {
@@ -340,8 +408,12 @@ function nostrPage(n) {
     </section>
 
     <section class="panel">
-      <h2>Back up, replace or remove the key</h2>
-      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.</p>
+      <h2 class="row-head flush">Back up, replace or remove the key ${n.locked ? statusPill('ok', 'Protected by your passkey')
+        : n.unlocked ? statusPill('warn', 'Unlocked for 15 minutes') : statusPill('warn', 'Not protected yet')}</h2>
+      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.
+        ${n.locked ? 'These actions ask for the passkey of one of the names above, and so do changes to those names, to the sign-in address and to the resolver.'
+        : n.unlocked ? 'The <code>unlock</code> file in Clau’s data folder lets anyone on this page do all of this without a passkey. Delete it when you’re done.'
+        : 'Add a name above to protect the key: until then, anyone who can open this page can take it.'}</p>
       <div class="actions"><button type="button" data-nostr="export">Show the nsec</button>
         <button type="button" data-nostr="remove">Remove the key from Clau</button></div>
       <div id="nostr-export"></div>
@@ -354,9 +426,11 @@ function nostrPage(n) {
   </div>`;
 }
 
-async function nostrAction(request, message) {
+async function nostrAction(request, message, asks = false) {
   try {
-    nostrState = await request();
+    const result = await withPasskey(request, asks);
+    if (!result) return;
+    nostrState = result.confirmed ? await api('GET', '/api/nostr') : result;
     render();
     if (message) toast(message);
   } catch (e) {
@@ -369,15 +443,17 @@ function bindNostr() {
   if (!panel) return;
   for (const button of panel.querySelectorAll('[data-nostr="generate"]')) {
     button.onclick = () => {
-      if (nostrState.hasKey && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.');
+      // Protected: the passkey page explains it and asks
+      if (nostrState.hasKey && !nostrState.locked && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.', nostrState.locked);
     };
   }
   for (const form of panel.querySelectorAll('#nostr-import')) {
     form.onsubmit = event => {
       event.preventDefault();
-      if (nostrState.hasKey && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key', {nsec: form.querySelector('#nsec').value}), 'Key imported.');
+      if (nostrState.hasKey && !nostrState.locked && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
+      const nsec = form.querySelector('#nsec').value;
+      nostrAction(() => api('POST', '/api/nostr/key', {nsec}), 'Key imported.', nostrState.locked);
     };
   }
   const settingsForm = document.getElementById('nostr-settings');
@@ -395,20 +471,28 @@ function bindNostr() {
       event.preventDefault();
       const name = Clau.cleanName(document.getElementById('nostr-name').value);
       if (!name) return;
-      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`);
+      // The first name shows that its passkey works; later ones take a current name's
+      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`, !nostrState.unlocked && !nostrState.names.includes(name));
     };
   }
   for (const button of panel.querySelectorAll('[data-nostr-forget]')) {
     button.onclick = () => {
       const name = button.dataset.nostrForget;
-      if (!confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
-      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`);
+      if (!nostrState.locked && !confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
+      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`, nostrState.locked && nostrState.names.length > 1);
     };
   }
   const exportButton = panel.querySelector('[data-nostr="export"]');
   if (exportButton) {
     exportButton.onclick = async () => {
-      const {nsec} = await api('POST', '/api/nostr/key/export');
+      let nsec;
+      try {
+        // Protected: the nsec appears on the HTTPS page, never here
+        ({nsec} = (await withPasskey(() => api('POST', '/api/nostr/key/export'), nostrState.locked)) || {});
+      } catch (e) {
+        return toast(e.message, true);
+      }
+      if (!nsec) return;
       document.getElementById('nostr-export').innerHTML = `<div class="record"><div class="record-row"><span class="label">nsec</span>
         <code class="value">${esc(nsec)}</code><button type="button" class="copy" data-copy="${esc(nsec)}">Copy</button></div></div>`;
       bindCopy(document.getElementById('nostr-export'));
@@ -417,8 +501,8 @@ function bindNostr() {
   const removeButton = panel.querySelector('[data-nostr="remove"]');
   if (removeButton) {
     removeButton.onclick = () => {
-      if (!confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.');
+      if (!nostrState.locked && !confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.', nostrState.locked);
     };
   }
   // Rename in place: the name becomes a text field until saved or cancelled
@@ -467,6 +551,7 @@ function settingsPage() {
         <label for="resolver">Handshake resolver</label>
         <span class="hint">Where Clau looks up your records. The default is Dit on this Umbrel.</span>
         <input id="resolver" value="${esc(s.resolver)}" autocomplete="off" spellcheck="false">
+        ${s.locked ? '<p class="note">Changing these takes your passkey: they decide which passkeys Clau believes, and those protect your Nostr key.</p>' : ''}
         <div class="actions"><button type="submit" class="primary">Save</button></div>
       </form>
     </section>
@@ -490,10 +575,15 @@ function bindSettings() {
     event.preventDefault();
     const hostname = document.getElementById('hostname').value;
     const first = !settings.hostname;
-    if (settings.hostname && Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname &&
+    const resolver = document.getElementById('resolver').value;
+    const newAddress = Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname;
+    if (settings.hostname && !settings.locked && newAddress &&
         !confirm('Passkeys and records made for the old address stop working. Change it anyway?')) return;
     try {
-      settings = await api('PUT', '/api/settings', {hostname, resolver: document.getElementById('resolver').value});
+      const result = await withPasskey(() => api('PUT', '/api/settings', {hostname, resolver}),
+        settings.locked && (newAddress || resolver.trim() !== settings.resolver));
+      if (!result) return;
+      settings = result.confirmed ? await api('GET', '/api/settings') : result;
       // Records depend on the address: check every name again
       for (const name of Object.keys(checks)) delete checks[name];
       render();
@@ -582,7 +672,8 @@ menuButton.onclick = () => setMenu(!side.classList.contains('open'));
 
 window.addEventListener('hashchange', async () => {
   setMenu(false);
-  // Fresh numbers for the overview and the signer
+  // Fresh numbers for the overview and the signer, and whether the key is locked
+  if (currentPage().nav === 'settings') settings = await api('GET', '/api/settings').catch(() => settings);
   if (currentPage().nav === 'nostr' || currentPage().nav === 'overview') {
     nostrState = await api('GET', '/api/nostr').catch(() => nostrState);
   }

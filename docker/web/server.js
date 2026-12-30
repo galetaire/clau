@@ -11,6 +11,7 @@ const http = require('http');
 const path = require('path');
 const auth = require('./lib/auth');
 const dns = require('./lib/dns');
+const {createConfirmations} = require('./lib/confirm');
 const settings = require('./lib/settings');
 const {createSigner} = require('./lib/signer');
 const {isTrustedSource} = require('./lib/source');
@@ -21,6 +22,10 @@ const HOST_PORT = Number(process.env.CLAU_HOST_PORT || 4750);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const MAX_BODY = 64 * 1024;
 const TEST_TTL = 10 * 60 * 1000;
+// Recovery: this file in the data folder, created in the last 15 minutes,
+// stands in for a passkey (see "The key's lock")
+const UNLOCK_FILE = path.join(settings.DATA, 'unlock');
+const UNLOCK_TTL = 15 * 60 * 1000;
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
@@ -106,17 +111,15 @@ const signerOrigin = () => {
   return hostname ? publicOrigin(hostname) : '';
 };
 
-// Approvals are version 1 sign-ins at Clau's own origin, as the key's name
-const signer = createSigner({
-  dataDir: settings.DATA,
-  origin: signerOrigin,
-  // Any of the key's names: the page signs as the one whose passkey is at hand
-  verifyPasskey: async (fragment, {challenge, names}) => {
-    const result = await auth.verifyResponse(fragment, {challenge, origin: signerOrigin(), lookupTxt});
-    if (result.ok && !names.includes(result.name)) return {ok: false, reason: `${result.name} isn't one of this Nostr key's names.`};
-    return result;
-  },
-});
+// Approvals are version 1 sign-ins at Clau's own origin, as any of the key's
+// names: the page signs as the one whose passkey is at hand
+async function verifyPasskey(fragment, {challenge, names}) {
+  const result = await auth.verifyResponse(fragment, {challenge, origin: signerOrigin(), lookupTxt});
+  if (result.ok && !names.includes(result.name)) return {ok: false, reason: `${result.name} isn't one of this Nostr key's names.`};
+  return result;
+}
+
+const signer = createSigner({dataDir: settings.DATA, origin: signerOrigin, verifyPasskey});
 
 // The signer's errors are meant for people: show them as such
 const plain = fn => async body => {
@@ -146,8 +149,123 @@ async function nostrView() {
     return record;
   })) : [];
   const {activity, ...rest} = status;
-  return {...rest, records, activity: activity.slice(0, 20), origin: signerOrigin()};
+  return {...rest, records, locked: isLocked(), unlocked: isUnlocked(), activity: activity.slice(0, 20), origin: signerOrigin()};
 }
+
+// ---------- the key's lock ----------
+//
+// Once the Nostr key has a name, the setup page alone (the Umbrel login) can't
+// show, replace or remove it, nor change what a passkey is checked against:
+// the key's names, the sign-in address, the resolver. Those wait for a passkey
+// of one of the key's names, on the HTTPS pages (lib/confirm.js).
+
+const confirmations = createConfirmations({verify: verifyPasskey});
+
+function isUnlocked() {
+  try {
+    return Math.abs(Date.now() - fs.statSync(UNLOCK_FILE).mtimeMs) < UNLOCK_TTL;
+  } catch (e) {
+    return false;
+  }
+}
+
+function hasLock() {
+  const {hasKey, names} = signer.identity();
+  return hasKey && names.length > 0 && !!settings.load().hostname;
+}
+const isLocked = () => hasLock() && !isUnlocked();
+
+// The names whose passkey confirms a change to the key
+const keyNames = () => signer.identity().names;
+
+// What the setup page gets instead of the result: where to confirm
+function askPasskey(request) {
+  const id = confirmations.create({signers: keyNames, ...request});
+  return {confirm: {id, url: `${signerOrigin()}/#/confirm?id=${id}`, title: request.title}};
+}
+
+const keyRoutes = {
+  async names(body) {
+    const wanted = signer.cleanNames(body.names !== undefined ? body.names : body.name ? [body.name] : []);
+    const {hasKey, names} = signer.identity();
+    const added = wanted.filter(n => !names.includes(n));
+    const removed = names.filter(n => !wanted.includes(n));
+    // Applied to the list as it is by then: only these names change
+    const apply = () => {
+      const next = [...keyNames().filter(n => !removed.includes(n)), ...added];
+      if (hasKey && !next.length && names.length) throw new Error('Keep at least one name: its passkey protects the key. Add another first, or remove the key.');
+      signer.configure({names: next});
+    };
+    if (!added.length && !removed.length) return;
+    if (hasKey && names.length && !wanted.length) return apply(); // the error above
+    if (isLocked()) {
+      return askPasskey({
+        title: added.length ? `Add ${added.join(', ')} to your Nostr key` : `Remove ${removed.join(', ')} from your Nostr key`,
+        text: [
+          ...(added.length ? [`The passkeys of ${added.join(', ')} will be able to approve apps, show the key and change it.`] : []),
+          ...(removed.length ? [`The passkeys of ${removed.join(', ')} will no longer approve apps or change the key.`] : []),
+        ],
+        button: added.length ? 'Add' : 'Remove',
+        run: apply,
+      });
+    }
+    if (hasKey && !names.length && !isUnlocked()) {
+      if (!settings.load().hostname) throw new Error('Set Clau’s sign-in address first.');
+      // The first name locks the key, so it has to show that its passkey works.
+      // If the key got a name meanwhile, that one decides instead
+      if (added.length > 1) throw new Error('Add the first name on its own.');
+      return askPasskey({
+        title: `Protect your Nostr key with ${added[0]}`,
+        text: [`From now on, showing, replacing or removing the key takes the passkey of ${added[0]}, and so does changing Clau’s sign-in address or resolver.`],
+        button: 'Protect',
+        signers: () => (keyNames().length ? keyNames() : added),
+        run: apply,
+      });
+    }
+    return apply();
+  },
+
+  async setKey(body) {
+    const generate = body.generate === true;
+    const npub = generate ? '' : signer.npubOf(body.nsec); // an invalid nsec fails here
+    const run = () => signer.setKey({generate, nsec: body.nsec});
+    if (!isLocked()) return run();
+    return askPasskey({
+      title: 'Replace your Nostr key',
+      text: [
+        generate ? 'Clau makes a new key, which starts a new Nostr identity.' : `The new key is ${npub}.`,
+        'Every app is disconnected, and the current key is gone from Clau unless you backed it up.',
+      ],
+      button: 'Replace',
+      run,
+    });
+  },
+
+  async removeKey() {
+    if (!isLocked()) return signer.removeKey();
+    return askPasskey({
+      title: 'Remove your Nostr key from Clau',
+      text: ['Every app is disconnected, and the key is gone unless you backed it up. This can’t be undone.'],
+      button: 'Remove',
+      run: () => signer.removeKey(),
+    });
+  },
+
+  async exportKey() {
+    const run = () => ({nsec: signer.exportKey()});
+    if (!isLocked()) return run();
+    return askPasskey({
+      title: 'Show your Nostr secret key',
+      text: ['The nsec appears on this page. Anyone who has it can post as you, forever: check that nobody can see your screen.'],
+      button: 'Show it',
+      run,
+    });
+  },
+};
+
+// A changed key or name list answers with the signer's state; one that waits
+// for a passkey, with where to confirm it
+const keyChange = fn => plain(async body => (await fn(body)) || nostrView());
 
 // ---------- admin ----------
 
@@ -155,12 +273,13 @@ function settingsView() {
   const current = settings.load();
   return {
     ...current,
+    locked: isLocked(),
     hostPort: HOST_PORT,
     idManagerRecord: current.hostname ? auth.idManagerRecord(publicOrigin(current.hostname)) : '',
   };
 }
 
-function saveSettings(body) {
+async function saveSettings(body) {
   const current = settings.load();
   const hostname = String(body.hostname ?? current.hostname).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/.]+$/, '');
   if (hostname && !settings.HOST_RE.test(hostname)) throw new HttpError(400, 'Enter a hostname such as id.galetaire, without https://.');
@@ -173,7 +292,34 @@ function saveSettings(body) {
   } catch (e) {
     throw new HttpError(400, 'Enter the resolver as host:port (e.g. host.docker.internal:5300) or an https:// DNS-over-HTTPS URL.');
   }
-  settings.save({...current, hostname, resolver});
+  const changed = [
+    ...(hostname !== current.hostname ? [`Sign-in address: ${current.hostname || 'none'} → ${hostname || 'none'}`] : []),
+    ...(resolver !== current.resolver ? [`Resolver: ${current.resolver} → ${resolver}`] : []),
+  ];
+  const run = () => {
+    settings.save({...settings.load(), hostname, resolver});
+  };
+  if (changed.length && isLocked()) {
+    if (resolver !== current.resolver) {
+      // Passkeys are checked through it: a wrong address would lock you out
+      try {
+        await dns.query(resolver, `_idmanager.${keyNames()[0]}`, 'TXT');
+      } catch (e) {
+        throw new HttpError(400, `That resolver doesn't answer (${e.message}), so Clau couldn't check your passkeys any more. Nothing was changed.`);
+      }
+    }
+    return askPasskey({
+      title: `Change Clau’s ${hostname === current.hostname ? 'resolver' : resolver === current.resolver ? 'sign-in address' : 'sign-in address and resolver'}`,
+      text: [
+        ...changed,
+        ...(hostname !== current.hostname ? ['Passkeys and records made for the current address stop working: you’ll need new ones for the new address.'] : []),
+        ...(resolver !== current.resolver ? ['Clau believes what this resolver says about your passkeys. Only use one you trust.'] : []),
+      ],
+      button: 'Change',
+      run,
+    });
+  }
+  run();
   return settingsView();
 }
 
@@ -320,18 +466,18 @@ const adminRoutes = {
   'POST /api/test': body => startTest(body),
   'GET /api/nostr': () => nostrView(),
   'PUT /api/nostr': plain(async body => {
-    signer.configure({name: body.name, names: body.names, relays: body.relays});
-    return nostrView();
+    if (body.relays !== undefined) signer.configure({relays: body.relays});
+    const waiting = body.names !== undefined || body.name !== undefined ? await keyRoutes.names(body) : null;
+    return waiting || nostrView();
   }),
-  'POST /api/nostr/key': plain(async body => {
-    signer.setKey({generate: body.generate === true, nsec: body.nsec});
-    return nostrView();
-  }),
-  'POST /api/nostr/key/remove': plain(async () => {
-    signer.removeKey();
-    return nostrView();
-  }),
-  'POST /api/nostr/key/export': () => ({nsec: signer.exportKey()}),
+  'POST /api/nostr/key': keyChange(keyRoutes.setKey),
+  'POST /api/nostr/key/remove': keyChange(keyRoutes.removeKey),
+  'POST /api/nostr/key/export': plain(keyRoutes.exportKey),
+  'GET /api/confirm': body => confirmations.status(body.id),
+  'POST /api/confirm/cancel': body => {
+    confirmations.deny(body.id);
+    return {ok: true};
+  },
   'POST /api/nostr/connections/rename': plain(async body => {
     signer.renameConnection(String(body.pubkey || ''), body.label);
     return nostrView();
@@ -353,6 +499,12 @@ const publicRoutes = {
     signer.deny(body.id);
     return {ok: true};
   }),
+  'GET /api/confirm': plain(body => confirmations.view(body.id)),
+  'POST /api/confirm': plain(body => confirmations.confirm(body.id, body.response)),
+  'POST /api/confirm/deny': body => {
+    confirmations.deny(body.id);
+    return {ok: true};
+  },
 };
 
 const admin = http.createServer(handler(adminRoutes, {'/': 'setup.html'}, {trusted: true}));

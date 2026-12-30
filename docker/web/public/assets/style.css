@@ -185,3 +185,9 @@ details.name-item .name-actions { padding-bottom: 18px; border-top: 1px solid va
 .app-buttons { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 form.rename { flex-wrap: wrap; }
 form.rename input { flex: 1 1 180px; }
+
+/* waiting for a passkey (setup page) */
+dialog#confirm { width: min(560px, calc(100vw - 32px)); padding: 24px; border: 1px solid var(--border); border-radius: 16px;
+  background: var(--surface); color: var(--text); }
+dialog#confirm::backdrop { background: rgb(0 0 0 / .5); }
+dialog#confirm code.value { overflow-wrap: anywhere; }
