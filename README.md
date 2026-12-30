@@ -1,6 +1,6 @@
 # Clau
 
-**Sign in with your Handshake name, using a passkey.** Clau ("key" in Catalan)
+**Sign in with your Handshake name, using a passkey.** Clau
 is a self-hosted Handshake ID manager for umbrelOS. Sites that support *Login
 with Handshake* send you to Clau; your phone, computer or security key signs
 with a passkey; the site checks the signature against the public key you
