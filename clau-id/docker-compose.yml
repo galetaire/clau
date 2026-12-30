@@ -26,6 +26,6 @@ services:
       # name (e.g. id.galetaire). The setup page stays behind the Umbrel login.
       - "4750:3001"
     volumes:
-      # settings.json (sign-in hostname, resolver), nostr.json (the Nostr key) and
-      # login.json (the setup page's password, hashed)
+      # settings.json (sign-in hostname, resolver, names) and nostr.json (the Nostr
+      # key, encrypted with the setup page's password)
       - ${APP_DATA_DIR}/data:/data

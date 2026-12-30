@@ -7,8 +7,9 @@ people's names and ID managers.
 
 It finds each name's ID manager through its `_idmanager` record, so it doesn't
 depend on Clau. The verifier is Clau's `docker/web/lib/auth.js`
-(`newRequest` and `verifyResponse`). Node's standard library only, no npm
-packages.
+(`newRequest` and `verifyResponse`), the same code as the
+[`hns-login`](../../packages/hns-login) npm package. Otherwise it only uses
+Node's standard library.
 
 ## What it tests
 

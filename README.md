@@ -6,9 +6,13 @@ with Handshake* send you to Clau; your phone, computer or security key signs
 with a passkey; the site checks the signature against the public key you
 published in your name's DNS zone. No account, password or company in between.
 
+Clau can also keep your Nostr key, encrypted with your password, and sign for
+the Nostr apps you approve with the same passkey.
+
 Sibling apps: [Dit](https://github.com/galetaire/dit) (Handshake resolver and
 DANE proxy), [Castell](https://github.com/galetaire/castell) (HTTPS sites for
-Handshake names), [Finestra](https://github.com/galetaire/finestra).
+Handshake names), [Arrel](https://github.com/galetaire/arrel) (nameserver whose
+DNSSEC keys only you hold), [Finestra](https://github.com/galetaire/finestra).
 
 ## How a sign-in works
 
@@ -28,9 +32,10 @@ Clau speaks the [handshake-login](https://github.com/htools-org/handshake-login)
 protocol, version 0, WebAuthn strategy, so sites built on that library work with
 it unchanged. Sites that ask for **version 1** ([PROTOCOL-V1.md](PROTOCOL-V1.md))
 get a signature tied to their own origin and the time, so it can't be replayed
-at another site; it uses the same records and passkeys. The records, in your name's zone at your DNS host (Handshake
-on-chain records can't hold names under yours, so these go where Castell's A
-and TLSA records go, e.g. Yeil):
+at another site; it uses the same records and passkeys.
+
+The records go in your name's zone at your DNS host, next to Castell's A and
+TLSA records (Handshake's on-chain records can't hold names under yours):
 
 | Record | Value | Published |
 |---|---|---|
@@ -43,8 +48,8 @@ Clau's setup page and sign-in pages give you every value to copy.
 ## What Clau keeps
 
 For sign-ins, nothing secret. Passkeys stay on your devices, and the public
-keys live in DNS. `settings.json` holds the hostname of Clau's sign-in pages and
-the resolver it asks.
+keys live in DNS. `settings.json` holds the hostname of Clau's sign-in pages,
+the resolver it asks and your list of names.
 
 The [Nostr signer](#nostr-signer), if you use it, is different: `nostr.json`
 holds your **Nostr secret key**, plus its names and the apps you connected. It's
@@ -52,32 +57,53 @@ encrypted with the setup page's password (scrypt and AES-256-GCM), which Clau
 keeps nowhere. **If you forget the password, nobody can recover the key**: keep
 your own copy of the nsec outside the Umbrel. The setup page shows it.
 
-Up to 0.6.3, and in 0.8.0, the key wasn't encrypted. Clau encrypts it the first
-time you log in after updating, but backups made before that still hold it
-unencrypted.
+Before 0.9.0 the key was usually stored without encryption. The first time you
+log in after updating, Clau shows your nsec to save, then encrypts the key.
+Backups made before that can still hold it unencrypted: delete them if you can.
 
 ## Setup
 
-1. **Install** Clau, and [Dit](https://github.com/galetaire/dit) for the
-   lookups (Clau asks Dit on port 5300 of the Umbrel; another Handshake
-   resolver works too, see the setup page).
-2. **Choose the sign-in address** in Clau's setup page: a name under yours,
+1. **Install** Clau: in the Umbrel's App Store, open the menu, choose *Community
+   App Stores*, add `https://github.com/galetaire/clau` and install Clau from
+   it. Install [Dit](https://github.com/galetaire/dit) too for the lookups (Clau
+   asks it on port 5300 of the Umbrel; another Handshake resolver works too, in
+   **Settings**).
+2. **Choose a password** the first time you open Clau: at least 12 characters,
+   saved in your password manager. [It can't be reset](#if-you-forget-the-password).
+3. **Choose the sign-in address** in Clau's setup page: a name under yours,
    such as `id.galetaire`. Choose it once: every passkey and record is tied to it.
    (A bare top-level name like `galetaire` looks like a public suffix to browsers,
    which can refuse passkeys for it.)
-3. **Publish the sign-in pages with Castell**: add the site `id.galetaire`,
+4. **Publish the sign-in pages with Castell**: add the site `id.galetaire`,
    forward it to `<your Umbrel's LAN address>:4750`, and publish the A and TLSA
    records it gives you.
-4. **Trust DANE on your devices**: passkeys only work on HTTPS pages the
+5. **Trust DANE on your devices**: passkeys only work on HTTPS pages the
    browser trusts. Use Dit's DANE proxy (install its CA on each device) or
    Fingertip on a computer. `https://id.galetaire` must load with no warning.
-5. **For each name**, add it in the setup page's **Names & passkeys** section and publish its
-   `_idmanager` record. Clau keeps the list and shows each name's status; any
-   number of names can use the same sign-in address.
-6. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
+6. **For each name**, add it in the setup page's **Names & passkeys** section
+   and publish its `_idmanager` record. Clau keeps the list and
+   shows each name's status; they can all use the same sign-in address.
+7. **Add a passkey**: open `https://id.galetaire/#/register?name=galetaire` on the
    device that will hold it, create the passkey, publish the record it shows.
-7. **Test a sign-in** from the setup page. Clau signs in the way a site would
-   and verifies the result like a strict site (see below).
+8. **Test a sign-in** from the setup page. Clau signs in the way a site would
+   and verifies the result like a strict site (see
+   [Verifying sign-ins](#verifying-sign-ins-in-your-own-apps)).
+
+### After a restart or an update
+
+Log in to Clau once. The Nostr key stays locked until you do, so your Nostr apps
+can't sign. Signing in to sites doesn't need it. Logging out later, or the
+automatic logout, doesn't lock the key again.
+
+### If you forget the password
+
+Nobody can recover or reset it, so you start over:
+
+1. Make sure you have your nsec: this deletes the key Clau keeps.
+2. Uninstall Clau from your Umbrel, install it again and choose a new password.
+3. Set the **same sign-in address**. Your passkeys and records keep working.
+4. Add your names again in **Names & passkeys**.
+5. In **Nostr**, import your nsec, add its names and connect your apps again.
 
 ## Nostr signer
 
@@ -88,9 +114,10 @@ Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
 **approved with your passkey**, the same one you use for Login with Handshake.
 
 1. In the setup page's **Nostr** section, generate a key or import your
-   nsec, and add the Handshake names that show it. One key can have several
-   names (`belikebill` and `galetaire` both showing the same identity); you can
-   approve apps with the passkey of any of them.
+   nsec. Save a new key's nsec outside the Umbrel straight away. Then add the
+   Handshake names that show it. One key can have several names (`belikebill`
+   and `galetaire` both showing the same identity); you can approve apps with
+   the passkey of any of them.
 2. For each name, publish the `_nostr` record it shows, `v=nostr1;pk=<hex>` (the format in
    Castell's [NOSTR-RECORD.md](https://github.com/galetaire/castell/blob/main/NOSTR-RECORD.md)).
    If you use Castell, add the npub in the site's *Nostr identities* card
@@ -106,7 +133,7 @@ Nostr relays, encrypted with NIP-44 (NIP-04 for older apps). Each app is
 
 Approved apps can sign any event and encrypt or decrypt messages until you
 remove them in the setup page, or they log out. The Nostr section lists them
-with recent activity. Approvals are version 1 sign-ins at Clau's own address,
+with recent activity, and lets you rename them (many apps don't send a name). Approvals are version 1 sign-ins at Clau's own address,
 checked against your name's `_auth` records like any other sign-in.
 
 Clau's relays default to `wss://relay.primal.net`, `wss://nos.lol` and
@@ -116,26 +143,23 @@ the relays they name.
 
 ## Security
 
-- The setup page asks for **its own password**, on top of the Umbrel login;
-  you choose it the first time you open the page. It logs out after half an
-  hour unused, and wrong passwords slow down after five. The page is plain
-  HTTP behind Umbrel, so use a password you don't use elsewhere.
-- That password also **encrypts the Nostr key**, and only memory holds the
-  unlocked key. After Clau or the Umbrel restarts, Nostr apps can't sign until
-  you log in; signing in to sites keeps working.
-- There is **no way to reset it**. If you forget it, start over: uninstall Clau
-  and install it again, set the same sign-in address (so passkeys and records
-  keep working), import your nsec and connect your apps again.
+- The setup page asks for **its own password**, on top of the Umbrel login.
+  It logs out after half an hour unused, and wrong passwords slow down after
+  five. The page is plain HTTP behind Umbrel, so use a password you don't use
+  elsewhere.
+- That password also **encrypts the Nostr key**. Clau doesn't store the password
+  or a hash of it, and the unlocked key is only in memory, so a restart locks
+  it. No file can be deleted or replaced to get in.
 - Encryption protects a copied file, disk or backup. It can't stop someone who
   **controls the Umbrel** while Clau is unlocked: they could read the key from
   memory, or change Clau to capture the password. Protect the Umbrel's login
   with two-factor authentication.
-- It also only accepts connections routed by Umbrel, and changes need an
-  `X-Clau` header. The public port (4750)
-  serves only the sign-in pages, a lookup limited to `_idmanager` and `_auth`
-  records, the test result, and the Nostr approval pages. Those do nothing
-  without your passkey; unapproved requests expire after 10 minutes and are
-  capped at 20.
+- The setup page only accepts connections routed by Umbrel, and changes need an
+  `X-Clau` header.
+- The public port (4750) serves only the sign-in pages, a lookup limited to
+  `_idmanager` and `_auth` records, the test result, and the Nostr approval
+  pages. Those do nothing without your passkey; unapproved requests expire
+  after 10 minutes and are capped at 20.
 - The Nostr signer verifies each request's signature (BIP-340) before
   decrypting it, ignores requests more than 10 minutes old, and answers only
   apps you approved. Its cryptography is Node's own, plus a Schnorr
@@ -159,8 +183,7 @@ lookupTxt})` checks the answer. It accepts version 1 only, unless you pass
 `allowV0: true`; `requireDnssec: true` also refuses answers the resolver didn't
 validate. For version 0 it still checks what the original library leaves out:
 the assertion type, the name's own ID manager (origin and RP ID), user
-presence, and the challenge in its proper base64url form. Castell or Finestra
-can use it to add "Sign in with your Handshake name".
+presence, and the challenge in its proper base64url form.
 
 [`examples/guestbook`](examples/guestbook) is a complete site built on it: a
 guestbook you sign with your Handshake name, with a page that shows each step
@@ -188,14 +211,13 @@ of the last sign-in. It's the easiest way to try Clau from another site.
 
 ## Roadmap
 
-- **Sign-in for the sibling apps** with `lib/auth.js`.
 - **Nostr signer**: per-app permissions, and a QR code for `bunker://` links.
 
 ## Development
 
 ```
 cd docker/web
-npm test                                        # unit tests, no dependencies
+npm test                                        # no dependencies; some tests run a real Clau
 node test/support/fake-dns.js 5399 records.json # a stand-in resolver (TXT from a JSON file)
 CLAU_RESOLVER=127.0.0.1:5399 CLAU_HOST_PORT=3001 node server.js  # setup on :3000, sign-in pages on :3001
 ```
@@ -205,9 +227,25 @@ testing: set the hostname to `id.localhost` (Clau then uses
 `http://id.localhost:<CLAU_HOST_PORT>` as its address) and publish
 `_idmanager.<name>` as `v=0;url=http://id.localhost:3001` in `records.json`.
 
-Environment variables: `PORT`, `CLAU_PUBLIC_PORT`, `CLAU_HOST_PORT`,
-`CLAU_DATA`, `CLAU_RESOLVER`, `CLAU_PROXY_HOST`, `CLAU_TRUSTED_IPS`,
-`CLAU_ALLOW_ANY_SOURCE`.
+| Variable | Default | |
+|---|---|---|
+| `PORT` | `3000` | The setup page |
+| `CLAU_PUBLIC_PORT` | `3001` | The sign-in pages |
+| `CLAU_HOST_PORT` | `4750` | The sign-in pages' port on the host |
+| `CLAU_DATA` | `.dev-data` (`/data` in the image) | Where `settings.json` and `nostr.json` are kept |
+| `CLAU_RESOLVER` | `host.docker.internal:5300` | The resolver, until you set one in the setup page |
+| `CLAU_PROXY_HOST` | none | The app_proxy container of older umbrelOS versions, allowed to reach the setup page |
+| `CLAU_TRUSTED_IPS` | none | Other addresses allowed to reach it, separated by commas |
+| `CLAU_ALLOW_ANY_SOURCE` | off | `true` lets any address reach it |
+
+### Releasing Clau
+
+1. Set the new version in `clau-id/umbrel-app.yml` (with its `releaseNotes`),
+   `clau-id/docker-compose.yml` (the image's tag) and `docker/web/package.json`.
+2. Run the tests, commit and push to `main`.
+
+The *Build Clau image* workflow then publishes
+`ghcr.io/galetaire/clau:<version>` for amd64 and arm64. It doesn't run the tests.
 
 ### Releasing hns-login
 

@@ -1,6 +1,7 @@
 # Login with Handshake, version 1
 
-Version `1`, draft. Implemented in Clau 0.2.0 (ID manager and verifier).
+Version `1`, draft. Implemented in Clau since 0.2.0 (ID manager and
+verifier) and in [`hns-login`](packages/hns-login) (verifier, on npm).
 
 Version 1 changes one thing in the [handshake-login](https://github.com/htools-org/handshake-login)
 protocol (version 0, WebAuthn strategy): **what the passkey signs**. In version 0
@@ -106,7 +107,8 @@ proves nothing), the site:
 7. Forgets the challenge, so the response can't be used twice.
 
 `verifyResponse()` in [`docker/web/lib/auth.js`](docker/web/lib/auth.js) does
-steps 1 to 6 (Node, no dependencies); `newRequest()` starts a sign-in.
+steps 1 to 6 (Node, no dependencies); `newRequest()` starts a sign-in. Sites can
+use the same code from npm, as `hns-login`.
 
 ## Version 0 responses
 
