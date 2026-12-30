@@ -21,7 +21,7 @@ description: >-
 
   Clau can also keep your Nostr key and sign for your Nostr apps as a remote
   signer (NIP-46 "bunker"). You approve each app with the same passkey, and
-  the key never leaves your Umbrel.
+  the key never leaves your Umbrel. A password can encrypt it there.
 
 
   Clau's sign-in pages need HTTPS that your browser trusts, at a name of
@@ -36,11 +36,15 @@ repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
 gallery: []
 releaseNotes: >-
-  Your passkey now protects your Nostr key. Showing, replacing or removing the
-  key, changing its names, and changing the sign-in address or the resolver ask
-  for the passkey of one of the key's names, on your sign-in page. The nsec
-  only appears there. If you can't use your passkey, see "If you can't use your
-  passkey" in the README.
+  Encrypt your Nostr key with a password, on the Nostr page: a copy of Clau's
+  files or backups is then useless without it. Clau asks for the password after
+  each restart or update, and your Nostr apps can't sign until you enter it.
+  Back up your nsec first: a forgotten password can't be recovered.
+
+
+  Showing, replacing or removing the key, changing its names, and changing the
+  sign-in address or the resolver now ask for your passkey or that password, on
+  your sign-in page. The nsec only appears there.
 
 dependencies: []
 path: ""

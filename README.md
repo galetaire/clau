@@ -47,9 +47,9 @@ keys live in DNS. `settings.json` holds the hostname of Clau's sign-in pages and
 the resolver it asks.
 
 The [Nostr signer](#nostr-signer), if you use it, is different: `nostr.json`
-holds your **Nostr secret key**, readable only by Clau, plus the apps you
-connected. It's in your Umbrel's backups. Keep your own copy of the nsec as
-well: Clau shows it after you confirm with your passkey.
+holds your **Nostr secret key**, plus the apps you connected, and it's in your
+Umbrel's backups. [Set a password](#protecting-the-key) to encrypt it, and
+keep your own copy of the nsec as well.
 
 ## Setup
 
@@ -109,46 +109,55 @@ Clau's relays default to `wss://relay.primal.net`, `wss://nos.lol` and
 Apps that connect with their own `nostrconnect://` link are also answered on
 the relays they name.
 
-### The key is protected by your passkey
+### Protecting the key
 
-Once the key has a name, the Umbrel login alone isn't enough to take it or to
-get around the passkey. These actions on the setup page open
-`https://id.galetaire/#/confirm`, where the passkey of one of the key's names
-confirms them (on that device or another):
+**Set a password** on the setup page's Nostr section. It encrypts
+`nostr.json` (scrypt and AES-256-GCM), so a copy of the file, from the Umbrel
+or its backups, is useless without it. Encrypted with the key are its names,
+the connected apps, and the sign-in address and resolver you confirmed: editing
+Clau's files can't slip in another one.
 
-- showing, replacing or removing the key (the nsec appears on that HTTPS page,
-  never on the setup page);
-- adding or removing the key's names, since their passkeys approve apps. The
-  first name has to confirm with its own passkey, and the last one can't be
-  removed while there is a key;
-- changing the sign-in address or the resolver, which decide what passkeys
-  are checked against. A resolver that doesn't answer is refused.
+- **After every restart or update, Clau is locked**: Nostr apps can't sign
+  until you enter the password (setup page, Nostr, *Unlock*). Login with
+  Handshake keeps working.
+- **If you forget it, nobody can recover the key from Clau.** Keep your own
+  copy of the nsec. To start over, delete `nostr.json` from Clau's data folder
+  and restart Clau.
+- Copies made before the password was set, such as older Umbrel backups, still
+  hold the key unencrypted.
 
-Everything else (relays, renaming or removing apps, checking names) needs no
-passkey.
+**The Umbrel login alone isn't enough** to take the key or get around these
+protections. The setup page asks for the passkey of one of the key's names, or
+for the password, to:
 
-**If you can't use your passkey** (lost, or the sign-in page or the resolver
-stopped working), create a file named `unlock` in Clau's data folder, on the
-Umbrel's terminal:
+- show, replace or remove the key, or change its password;
+- add or remove the key's names, since their passkeys approve apps. The last
+  one can't be removed while there is a key;
+- change the sign-in address or the resolver, which decide what passkeys are
+  checked against. A resolver that doesn't answer is refused.
 
-```
-touch ~/umbrel/app-data/clau-id/data/unlock
-```
+You confirm at `https://id.galetaire/#/confirm`, on that device or another,
+and the nsec only ever appears there. If that page stops working, the setup
+page also takes the password for everything but the nsec and the password
+itself; it's plain HTTP, so only as a last resort. Password attempts have to
+start from the setup page, and slow down after five wrong ones.
 
-For 15 minutes Clau makes those changes without a passkey, and the nsec shows
-on the setup page. Delete the file when you're done. This is no weaker than
-the key itself, which is in the same folder: the lock protects against someone
-in your Umbrel session or another app calling Clau, not against someone who
-can read the Umbrel's files.
+Without a password, a key with a name is protected by the passkey alone, and
+the file is readable: anyone who reaches the Umbrel's terminal, files or
+backups can copy the key.
+
+**What this can't stop**: someone with full control of the Umbrel while Clau
+is unlocked, who could change Clau itself or read its memory. Protect the
+Umbrel's login with two-factor authentication.
 
 ## Security
 
 - The setup page is behind the Umbrel login and only accepts connections
   routed by Umbrel; changes need an `X-Clau` header, and those that affect the
-  Nostr key [need your passkey](#the-key-is-protected-by-your-passkey). The
+  Nostr key [need your passkey or its password](#protecting-the-key). The
   public port (4750) serves only the sign-in pages, a lookup limited to
   `_idmanager` and `_auth` records, the test result, and the pages where you
-  approve apps and confirm changes. Those do nothing without your passkey;
+  approve apps and confirm changes. Those do nothing without your passkey or password;
   unapproved requests expire after 10 minutes and are capped at 20.
 - The Nostr signer verifies each request's signature (BIP-340) before
   decrypting it, ignores requests more than 10 minutes old, and answers only

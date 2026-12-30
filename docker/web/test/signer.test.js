@@ -270,3 +270,33 @@ test('an install on the old default relays moves to the new ones; a list of your
   assert.deepEqual(open(['wss://relay.damus.io', 'wss://relay.nsec.app']), DEFAULT_RELAYS);
   assert.deepEqual(open(['wss://relay.nsec.app', 'wss://my.relay']), ['wss://relay.nsec.app', 'wss://my.relay']);
 });
+
+test('with a password: after a restart apps get no answer until it is entered, then work again', async () => {
+  const restart = () => {
+    signer.stop();
+    signer = createSigner({dataDir, origin: () => 'https://id.example', verifyPasskey: async (f, {names}) => ({ok: f === 'good', name: names[0], keyId: 'KEYID'}), log: {error: () => {}}});
+    signer.start();
+  };
+  signer.configure({names: ['galetaire']});
+  const approval = signer.newApproval({type: 'link'});
+  const secret = new URL((await signer.approve(approval.id, 'good')).bunker.replace('bunker://', 'https://')).searchParams.get('secret');
+  const app = await client();
+  const {pubkey} = signer.status();
+  assert.equal((await app.request('connect', [pubkey, secret])).result, 'ack');
+  await signer.setPassword('correct horse battery', {hostname: 'id.example', resolver: 'x'});
+  // Still working, and saved encrypted
+  assert.equal((await app.request('get_public_key')).result, pubkey);
+  const saved = fs.readFileSync(path.join(dataDir, 'nostr.json'), 'utf8');
+  assert.ok(!saved.includes(app.pk) && !saved.includes('galetaire'));
+
+  restart();
+  assert.deepEqual([signer.identity().sealed, signer.status().relayStatus], [true, []]);
+  assert.throws(() => signer.removeConnection(app.pk), /locked/);
+  await assert.rejects(app.request('ping'), /no answer|answer/);
+  assert.equal(await signer.unlock('not the password'), false);
+  assert.equal(await signer.unlock('correct horse battery'), true);
+  await waitOpen();
+  const signed = JSON.parse((await app.request('sign_event', [JSON.stringify({kind: 1, content: 'back', tags: []})])).result);
+  assert.ok(nostr.verifyEvent(signed) && signed.pubkey === pubkey);
+  app.close();
+});

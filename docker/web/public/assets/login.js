@@ -296,6 +296,7 @@ const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slic
 
 async function nostrInfo() {
   const nostr = await api('GET', '/api/nostr/info');
+  if (nostr.sealed) throw new Error('Your Nostr key is locked, as after every restart. Open Clau’s setup page on your Umbrel and unlock it with its password.');
   if (!nostr.enabled) throw new Error('Clau’s Nostr signer isn’t set up. Add a key and a name in Clau’s setup page.');
   return nostr;
 }
@@ -373,6 +374,7 @@ async function signAtClau(names, challenge) {
 const passkeyError = e => (e.name === 'NotAllowedError' ? 'Cancelled, or none of this name’s passkeys is on this device.' : e.message);
 
 // #/confirm?id=…: something asked for on the setup page that takes a passkey
+// or the Nostr key's password (and, to set one, a new password)
 async function showConfirm() {
   const stop = blocker();
   if (stop) return fail('Can’t confirm here', stop);
@@ -383,25 +385,61 @@ async function showConfirm() {
   } catch (e) {
     return fail('Nothing to confirm', esc(e.message));
   }
+  const {proofs} = request;
+  if (!proofs.length) return fail('Nothing to confirm', 'Clau can’t do this right now. Start again from its setup page.');
+  const passwordOnly = proofs.length === 1 && proofs[0] === 'password';
+  // The username is for password managers, to tell this password from others
+  const passwordField = `<label for="password">${request.newPassword ? 'Current password' : 'Password'}</label>
+    <input id="password" type="password" autocomplete="current-password">`;
   render(`<p class="eyebrow">Clau’s setup page asks</p>
     <h1>${esc(request.title)}</h1>
     ${request.text.map(line => `<p>${esc(line)}</p>`).join('')}
     <p class="warn">Only continue if you just asked for this on Clau’s setup page.</p>
-    ${namePicker(request.names)}
-    <div class="actions"><button type="button" class="primary" id="confirm">${esc(request.button)} with passkey</button>
-      <button type="button" id="deny">Cancel</button></div>
+    <form id="confirm-form" class="stack" novalidate>
+      <input type="text" name="username" autocomplete="username" value="Clau Nostr key" hidden>
+      ${request.newPassword ? `<label for="new-password">New password</label>
+        <span class="hint">At least 12 characters. Four or five random words are strong and easy to type.</span>
+        <input id="new-password" type="password" autocomplete="new-password">
+        <label for="new-password-2">New password again</label>
+        <input id="new-password-2" type="password" autocomplete="new-password">` : ''}
+      ${passwordOnly ? passwordField : ''}
+      ${proofs.includes('passkey') ? namePicker(request.names) : ''}
+      <div class="actions"><button type="submit" class="primary" data-proof="${esc(proofs[0])}">${esc(request.button)}${proofs[0] === 'passkey' ? ' with passkey' : ''}</button>
+        <button type="button" id="deny">Cancel</button></div>
+      ${proofs.includes('passkey') && proofs.includes('password') ? `<details><summary>Use the password instead</summary><div class="stack">
+        ${passwordField}
+        <div class="actions"><button type="submit" data-proof="password">${esc(request.button)} with password</button></div></div></details>` : ''}
+    </form>
     <div id="confirm-error"></div>`);
+  const value = field => (document.getElementById(field) || {value: ''}).value;
+  if (passwordOnly && !request.newPassword) document.getElementById('password').focus();
   document.getElementById('deny').onclick = async () => {
     await api('POST', '/api/confirm/deny', {id}).catch(() => {});
     render('<h1>Cancelled</h1><p class="muted">Nothing was changed.</p>');
   };
-  document.getElementById('confirm').onclick = async event => {
-    const button = event.currentTarget;
+  document.getElementById('confirm-form').onsubmit = async event => {
+    event.preventDefault();
+    // Enter in the password field uses the password, not the first button
+    const typed = document.activeElement && document.activeElement.id === 'password';
+    const proof = typed ? 'password' : event.submitter.dataset.proof;
+    const buttons = [...event.target.querySelectorAll('button')];
     const error = document.getElementById('confirm-error');
-    button.disabled = true;
     error.innerHTML = '';
+    for (const button of buttons) button.disabled = true;
     try {
-      const result = await api('POST', '/api/confirm', {id, response: await signAtClau(request.names, request.challenge)});
+      const answer = {id};
+      if (request.newPassword) {
+        answer.newPassword = value('new-password');
+        if (answer.newPassword !== value('new-password-2')) throw new Error('The two new passwords are different.');
+        if ([...answer.newPassword].length < 12) throw new Error('Use at least 12 characters.');
+      }
+      if (proof === 'password') {
+        answer.password = value('password');
+        if (!answer.password) throw new Error('Enter the password.');
+      } else if (proof === 'passkey') {
+        answer.response = await signAtClau(request.names, request.challenge);
+      }
+      const result = await api('POST', '/api/confirm', answer);
       if (!result.ok) throw new Error(result.reason);
       if (result.nsec) {
         return render(`<h1>Your Nostr secret key</h1>
@@ -412,7 +450,7 @@ async function showConfirm() {
       }
       render('<h1>Done</h1><p class="ok">Confirmed. You can close this page and go back to Clau’s setup page.</p>');
     } catch (e) {
-      button.disabled = false;
+      for (const button of buttons) button.disabled = false;
       error.innerHTML = `<p class="error">${esc(passkeyError(e))}</p>`;
     }
   };

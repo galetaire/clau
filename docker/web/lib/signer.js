@@ -10,10 +10,14 @@
 // Once approved, an app may use every method until you remove it (or it logs out).
 //
 // The key is the one secret Clau keeps: DATA/nostr.json, readable by Clau only.
+// With a password (lib/vault.js) the file is encrypted, with the names, the apps
+// and the settings passkeys are checked against. Clau then starts locked, and
+// signs nothing until the password is entered.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const nostr = require('./nostr');
+const vault = require('./vault');
 const {RelayPool} = require('./relays');
 
 const DEFAULT_RELAYS = ['wss://relay.primal.net', 'wss://nos.lol', 'wss://bitcoiner.social'];
@@ -70,6 +74,8 @@ function parseNostrConnect(uri) {
 //   as one of the key's names
 function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   const file = path.join(dataDir, 'nostr.json');
+  let lock = null; // {key, kdf} once there is a password and it was entered
+  let sealed = null; // the encrypted file, while it waits for the password
   let store = load();
   const approvals = new Map(); // id -> pending approval
   const links = new Map(); // bunker secret -> {expires, approvedWith}
@@ -83,6 +89,10 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     const empty = {secretKey: '', names: [], relays: DEFAULT_RELAYS, connections: {}};
     try {
       const {name, ...data} = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data.sealed) {
+        sealed = data;
+        return empty;
+      }
       const names = Array.isArray(data.names) ? data.names : name ? [name] : [];
       const relays = sameRelays(data.relays, OLD_DEFAULT_RELAYS) ? DEFAULT_RELAYS : data.relays;
       return {...empty, ...data, names, ...(relays ? {relays} : {})};
@@ -91,10 +101,18 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     }
   }
 
+  // Anything that would write while the file is locked would lose what's in it
+  function requireOpen() {
+    if (sealed) throw new Error('Your Nostr key is locked. Enter its password first.');
+  }
+
   function save() {
+    requireOpen();
     fs.mkdirSync(dataDir, {recursive: true});
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2) + '\n', {mode: 0o600});
+    // The npub stays readable, only to show which key is locked
+    const content = lock ? {npub: nostr.npub(pubkey()), sealed: vault.seal(store, lock)} : store;
+    fs.writeFileSync(tmp, JSON.stringify(content, null, 2) + '\n', {mode: 0o600});
     fs.renameSync(tmp, file);
     try {
       fs.chmodSync(file, 0o600);
@@ -267,6 +285,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   }
 
   function requireReady() {
+    if (sealed) throw new Error('Clau’s Nostr key is locked, as after every restart. Unlock it with its password from Clau’s setup page.');
     if (!store.secretKey) throw new Error('Clau has no Nostr key yet. Add one in Clau’s setup page.');
     if (!store.names.length) throw new Error('Add a Handshake name for your Nostr key in Clau’s setup page.');
     if (!origin()) throw new Error('Set Clau’s sign-in address first.');
@@ -310,7 +329,42 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     // The npub an nsec belongs to, to show before replacing the key with it
     npubOf: nsec => nostr.npub(nostr.publicKey(parseKey(nsec)).toString('hex')),
     // What decides whether the key is protected, without the relays' state
-    identity: () => ({hasKey: !!store.secretKey, names: [...store.names], npub: store.secretKey ? nostr.npub(pubkey()) : ''}),
+    identity: () => ({
+      hasKey: !!(store.secretKey || sealed), sealed: !!sealed, encrypted: !!(sealed || lock), names: [...store.names],
+      // The sign-in address and resolver confirmed with the key, if encrypted
+      trust: lock && store.trust ? {...store.trust} : null,
+    }),
+
+    // Encrypt with a (new) password. trust: {hostname, resolver} as they are now
+    async setPassword(password, trust) {
+      requireOpen();
+      if (!store.secretKey) throw new Error('There is no Nostr key to protect.');
+      const next = await vault.createLock(password);
+      requireOpen();
+      if (!store.secretKey) throw new Error('There is no Nostr key to protect.');
+      lock = next;
+      store.trust = store.trust || {...trust};
+      save();
+    },
+    checkPassword: async password => !!lock && vault.matches(password, lock),
+    // true, or false if it's the wrong password
+    async unlock(password) {
+      if (!sealed) return true;
+      const opened = await vault.open(sealed.sealed, password);
+      if (!opened) return false;
+      if (sealed) {
+        ({lock, value: store} = opened);
+        sealed = null;
+        syncRelays();
+      }
+      return true;
+    },
+    setTrust(trust) {
+      requireOpen();
+      if (!lock) return;
+      store.trust = {...trust};
+      save();
+    },
 
     start() {
       syncRelays();
@@ -322,7 +376,8 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     status() {
       const pk = pubkey();
       return {
-        hasKey: !!pk, pubkey: pk, npub: pk ? nostr.npub(pk) : '', names: store.names, name: store.names[0] || '', relays: store.relays,
+        hasKey: !!pk || !!sealed, sealed: !!sealed, encrypted: !!(sealed || lock),
+        pubkey: pk, npub: pk ? nostr.npub(pk) : (sealed && String(sealed.npub || '')) || '', names: store.names, name: store.names[0] || '', relays: store.relays,
         relayStatus: pool.status(),
         connections: Object.entries(store.connections).map(([client, c]) => ({pubkey: client, ...c})),
         activity,
@@ -331,10 +386,11 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     },
     publicInfo() {
       const pk = pubkey();
-      return {enabled: !!(pk && store.names.length), names: store.names, name: store.names[0] || '', npub: pk ? nostr.npub(pk) : ''};
+      return {enabled: !!(pk && store.names.length), sealed: !!sealed, names: store.names, name: store.names[0] || '', npub: pk ? nostr.npub(pk) : ''};
     },
 
     setKey({generate, nsec}) {
+      requireOpen();
       let key;
       if (generate) {
         // Almost every 32 random bytes are a valid key; nostr.publicKey checks
@@ -360,7 +416,10 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       pool.resubscribe();
     },
     removeKey() {
-      store = {...store, secretKey: '', names: [], connections: {}};
+      requireOpen();
+      lock = null; // nothing left to encrypt
+      const {trust, ...rest} = store;
+      store = {...rest, secretKey: '', names: [], connections: {}};
       approvals.clear();
       links.clear();
       save();
@@ -371,6 +430,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     },
     // names: the whole list (or name: just one, as before 0.6.0)
     configure({name, names, relays}) {
+      requireOpen();
       if (names === undefined && name !== undefined) names = name ? [name] : [];
       if (names !== undefined) store.names = cleanNames(names);
       if (relays !== undefined) {
@@ -384,6 +444,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     // Your own name for an app (label), shown instead of the one it sent;
     // an empty label goes back to the app's own name
     renameConnection(client, label) {
+      requireOpen();
       const c = store.connections[String(client)];
       if (!c) throw new Error('That app isn’t connected any more.');
       const clean = String(label ?? '').replace(/\s+/g, ' ').trim();
@@ -393,6 +454,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       save();
     },
     removeConnection(client) {
+      requireOpen();
       delete store.connections[String(client)];
       save();
       syncRelays();

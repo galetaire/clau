@@ -1,100 +1,17 @@
 'use strict';
 
-// The Nostr key's lock, against a running Clau (server.js) with real passkey
-// checks: a stand-in resolver holds the records, and software passkeys sign as
-// Clau's confirmation page does.
+// The Nostr key's lock with a passkey, against a running Clau (support/clau.js)
 const assert = require('assert/strict');
-const {spawn} = require('child_process');
-const crypto = require('crypto');
-const fs = require('fs');
-const os = require('os');
-const path = require('path');
 const {test, before, after, beforeEach} = require('node:test');
-const auth = require('../lib/auth');
 const nostr = require('../lib/nostr');
-const {startRelay} = require('./support/fake-relay');
+const {createClau} = require('./support/clau');
 
-const HOST = 'id.localhost';
-const sha = data => crypto.createHash('sha256').update(data).digest();
-const port = () => 20000 + Math.floor(Math.random() * 20000);
-const PORTS = {admin: port(), pub: port(), dns: port()};
-const ORIGIN = `http://${HOST}:${PORTS.pub}`;
-const RESOLVER = `127.0.0.1:${PORTS.dns}`;
-const SECRET = '67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa';
-const keys = {};
-let dir;
-let relay;
-let dns;
-let clau;
-
-async function call(which, method, route, body) {
-  const res = await fetch(`http://127.0.0.1:${PORTS[which]}${route}`, {
-    method, headers: {'Content-Type': 'application/json', 'X-Clau': '1'}, body: body && JSON.stringify(body),
-  });
-  return {status: res.status, body: await res.json()};
-}
-const admin = (...args) => call('admin', ...args);
-const pub = (...args) => call('pub', ...args);
-
-// What the confirmation page sends after the passkey signs
-function sign(challenge, name, {origin = ORIGIN, key = keys[name]} = {}) {
-  const time = Math.floor(Date.now() / 1000);
-  const clientDataJSON = Buffer.from(JSON.stringify({type: 'webauthn.get', challenge: auth.v1Challenge({name, origin, challenge, time}).toString('base64url'), origin: ORIGIN, crossOrigin: false}));
-  const authenticatorData = Buffer.concat([sha(HOST), Buffer.from([5, 0, 0, 0, 1])]);
-  const signature = crypto.sign('sha256', Buffer.concat([authenticatorData, sha(clientDataJSON)]), key.privateKey);
-  return `hns-login=${Buffer.from(JSON.stringify({v: 1, name, time, keyId: key.rawId.toString('base64url'), clientDataJSON: clientDataJSON.toString('base64url'),
-    authenticatorData: authenticatorData.toString('base64url'), signature: signature.toString('base64url')})).toString('base64url')}`;
-}
-async function confirm(id, name, options) {
-  const {body} = await pub('GET', `/api/confirm?id=${id}`);
-  return (await pub('POST', '/api/confirm', {id, response: sign(body.challenge || '0'.repeat(48), name, options)})).body;
-}
-const stored = () => JSON.parse(fs.readFileSync(path.join(dir, 'nostr.json'), 'utf8'));
-const unlockFile = () => path.join(dir, 'unlock');
-
-async function start({names = ['galetaire'], secretKey = SECRET, hostname = HOST} = {}) {
-  if (clau) {
-    const gone = new Promise(resolve => clau.once('exit', resolve));
-    clau.kill();
-    await gone;
-  }
-  fs.rmSync(unlockFile(), {force: true});
-  fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({hostname, resolver: RESOLVER, names: []}));
-  fs.writeFileSync(path.join(dir, 'nostr.json'), JSON.stringify({secretKey, names, relays: [relay.url], connections: {}}));
-  clau = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
-    env: {...process.env, PORT: PORTS.admin, CLAU_PUBLIC_PORT: PORTS.pub, CLAU_HOST_PORT: PORTS.pub, CLAU_DATA: dir}, stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  await new Promise(resolve => {
-    let out = '';
-    clau.stdout.on('data', data => {
-      out += data;
-      if (/setup on port/.test(out) && /sign-in pages on port/.test(out)) resolve();
-    });
-  });
-}
-
+let HOST, PORTS, ORIGIN, RESOLVER, SECRET, keys, relay, admin, pub, sign, confirm, stored, start, close;
 before(async () => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-lock-'));
-  relay = await startRelay();
-  const records = {};
-  for (const name of ['galetaire', 'belikebill', 'stranger']) {
-    const {publicKey, privateKey} = crypto.generateKeyPairSync('ec', {namedCurve: 'P-256'});
-    const pem = auth.pemFromSpki(publicKey.export({format: 'der', type: 'spki'}));
-    const rawId = crypto.randomBytes(20);
-    keys[name] = {privateKey, rawId};
-    records[`_idmanager.${name}`] = [auth.idManagerRecord(ORIGIN)];
-    records[auth.authOwner(name, HOST)] = [auth.authRecord({fingerprint: auth.sha256hex(pem), keyId: rawId.toString('base64'), pubKey: pem.split('\n')[1]})];
-  }
-  fs.writeFileSync(path.join(dir, 'records.json'), JSON.stringify(records));
-  dns = spawn(process.execPath, [path.join(__dirname, 'support', 'fake-dns.js'), String(PORTS.dns), path.join(dir, 'records.json')]);
-  await new Promise(resolve => dns.stdout.once('data', resolve));
+  ({HOST, PORTS, ORIGIN, RESOLVER, SECRET, keys, relay, admin, pub, sign, confirm, stored, start, close} = await createClau());
 });
 beforeEach(() => start());
-after(async () => {
-  clau.kill();
-  dns.kill();
-  await relay.close();
-});
+after(() => close());
 
 test('the setup page alone gets nothing: each sensitive action waits for a passkey', async () => {
   const actions = [
@@ -126,7 +43,7 @@ test('the setup page alone gets nothing: each sensitive action waits for a passk
 });
 
 test('everyday actions stay free', async () => {
-  assert.equal((await admin('PUT', '/api/nostr', {relays: [relay.url]})).body.locked, true);
+  assert.equal((await admin('PUT', '/api/nostr', {relays: [relay.url]})).body.isProtected, true);
   assert.deepEqual((await admin('POST', '/api/names', {name: 'belikebill'})).body.names, ['belikebill']);
   // Saving the settings unchanged
   assert.equal((await admin('PUT', '/api/settings', {hostname: HOST, resolver: RESOLVER})).body.hostname, HOST);
@@ -177,11 +94,11 @@ test('two removals waiting together can\'t empty the list', async () => {
 
 test('the first name proves its passkey, and a request made before it gets no shortcut', async () => {
   await start({names: []});
-  assert.equal((await admin('GET', '/api/nostr')).body.locked, false);
+  assert.equal((await admin('GET', '/api/nostr')).body.isProtected, false);
   const evil = (await admin('PUT', '/api/nostr', {names: ['stranger']})).body.confirm;
   const mine = (await admin('PUT', '/api/nostr', {names: ['galetaire']})).body.confirm;
   assert.equal((await confirm(mine.id, 'galetaire')).ok, true);
-  assert.equal((await admin('GET', '/api/nostr')).body.locked, true);
+  assert.equal((await admin('GET', '/api/nostr')).body.isProtected, true);
   assert.equal((await confirm(evil.id, 'stranger')).ok, false);
   assert.deepEqual(stored().names, ['galetaire']);
 });
@@ -229,17 +146,4 @@ test('cancelled requests can\'t be confirmed', async () => {
 test('the public port can\'t start any of this', async () => {
   for (const route of ['/api/nostr/key/export', '/api/nostr/key', '/api/nostr/key/remove']) assert.equal((await pub('POST', route, {})).status, 405);
   assert.equal((await pub('PUT', '/api/settings', {})).status, 405);
-});
-
-test('recovery: a fresh unlock file stands in for the passkey, an old one doesn\'t', async () => {
-  fs.writeFileSync(unlockFile(), '');
-  const state = (await admin('GET', '/api/nostr')).body;
-  assert.deepEqual([state.locked, state.unlocked], [false, true]);
-  assert.equal((await admin('POST', '/api/nostr/key/export')).body.nsec, nostr.nsec(SECRET));
-  const old = Date.now() / 1000 - 16 * 60;
-  fs.utimesSync(unlockFile(), old, old);
-  assert.ok((await admin('POST', '/api/nostr/key/export')).body.confirm);
-  // Nor one dated in the future
-  fs.utimesSync(unlockFile(), old + 86400, old + 86400);
-  assert.ok((await admin('POST', '/api/nostr/key/export')).body.confirm);
 });

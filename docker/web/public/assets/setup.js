@@ -237,16 +237,17 @@ function bindNames() {
   }
 }
 
-// ---------- passkey confirmations ----------
+// ---------- confirmations ----------
 //
 // With the Nostr key protected, some changes answer {confirm: {id, url, title}}
-// instead of being made: a passkey confirms them on Clau's HTTPS pages, on this
-// device or another. This page waits, then shows the new state.
+// instead of being made: a passkey or the key's password confirms them on
+// Clau's HTTPS pages, on this device or another. This page waits, then shows
+// the new state.
 
-// Runs request() and resolves to its result, or, if it took a passkey, to
+// Runs request() and resolves to its result, or, if it had to be confirmed, to
 // {confirmed: true}, or to null if it was cancelled or expired.
 // asks: a confirmation is expected, so open its window in the click itself
-async function withPasskey(request, asks) {
+async function withProof(request, asks) {
   const win = asks ? window.open('about:blank', '_blank') : null;
   let result;
   try {
@@ -259,20 +260,22 @@ async function withPasskey(request, asks) {
     if (win) win.close();
     return result;
   }
-  const {id, url, title} = result.confirm;
+  const {id, url, title, here} = result.confirm;
   if (win) win.location = url;
   const dialog = document.getElementById('confirm');
   dialog.dataset.id = id;
   dialog.innerHTML = `<h2>${esc(title)}</h2>
-    <p>Confirm with your passkey on Clau’s sign-in page${win ? ', which just opened' : ''}. This page carries on by itself.</p>
-    <p class="note">Is your passkey on another device? Open this link there, within 10 minutes:</p>
+    <p>Continue on Clau’s sign-in page${win ? ', which just opened' : ''}. This page carries on by itself.</p>
+    <p class="note">To use another device, such as the phone with your passkey, open this link there within 10 minutes:</p>
     <div class="record"><div class="record-row"><span class="label">Link</span><code class="value">${esc(url)}</code>
       <button type="button" class="copy" data-copy="${esc(url)}">Copy</button></div></div>
-    <details class="remove"><summary>Can’t use your passkey?</summary>
-      <p class="note">On the Umbrel’s terminal, create a file named <code>unlock</code> in Clau’s data folder. For 15 minutes, Clau
-        then makes these changes without a passkey:</p>
-      <code class="value">touch ~/umbrel/app-data/clau-id/data/unlock</code>
-      <p class="note">Then cancel here and try again.</p></details>
+    ${here ? `<details class="remove"><summary>Does that page not open?</summary>
+      <form id="confirm-here" class="stack" novalidate>
+        <label for="confirm-password">The key’s password</label>
+        <span class="hint">Only for when the sign-in page is broken: from this page, the password crosses your network unencrypted.</span>
+        <div class="row"><input id="confirm-password" type="password" autocomplete="off"><button type="submit">Continue</button></div>
+        <p class="error" id="confirm-here-error" hidden></p>
+      </form></details>` : ''}
     <div class="actions"><a class="button primary" href="${esc(url)}" target="_blank" rel="noopener">Open the page</a>
       <button type="button" id="confirm-cancel">Cancel</button></div>`;
   bindCopy(dialog);
@@ -290,6 +293,24 @@ async function withPasskey(request, asks) {
       cancel();
     };
   });
+  const form = document.getElementById('confirm-here');
+  if (form) {
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      const error = document.getElementById('confirm-here-error');
+      button.disabled = true;
+      error.hidden = true;
+      try {
+        const answer = await api('POST', '/api/confirm', {id, password: document.getElementById('confirm-password').value});
+        if (!answer.ok) throw new Error(answer.reason);
+      } catch (e) {
+        error.textContent = e.message;
+        error.hidden = false;
+      }
+      button.disabled = false;
+    };
+  }
   dialog.showModal();
   let state = {state: 'pending'};
   while (['pending', 'running'].includes(state.state)) {
@@ -349,8 +370,22 @@ function nostrPage(n) {
       ${keyForms(false)}
     </section></div>`;
   }
+  if (n.sealed) {
+    return `${head}<div id="nostr" class="page-body"><section class="panel">
+      <h2 class="row-head flush">Your key is locked ${statusPill('warn', 'Apps can’t sign')}</h2>
+      <p>Clau restarted. Enter the key’s password so your Nostr apps can sign again. Login with Handshake works meanwhile.</p>
+      ${n.npub ? `<div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code></div></div>` : ''}
+      <div class="actions"><button type="button" class="primary" data-nostr="unlock">Unlock</button></div>
+    </section></div>`;
+  }
   const suggestions = names().filter(name => !n.names.includes(name));
   return `${head}<div id="nostr" class="page-body">
+    ${n.encrypted ? '' : `<section class="panel">
+      <h2 class="row-head flush">Encrypt the key with a password ${statusPill('warn', 'Not encrypted')}</h2>
+      <p>The key is stored readable in Clau’s data folder: anyone who reaches your Umbrel’s files or backups can copy it.
+        With a password, a copy is useless to them. Clau then asks for the password after each restart or update.</p>
+      <div class="actions"><button type="button" class="primary" data-nostr="password">Set a password</button></div>
+    </section>`}
     <section class="panel">
       <h2>Key</h2>
       <div class="record"><div class="record-row"><span class="label">npub</span><code class="value">${esc(n.npub)}</code>
@@ -408,13 +443,13 @@ function nostrPage(n) {
     </section>
 
     <section class="panel">
-      <h2 class="row-head flush">Back up, replace or remove the key ${n.locked ? statusPill('ok', 'Protected by your passkey')
-        : n.unlocked ? statusPill('warn', 'Unlocked for 15 minutes') : statusPill('warn', 'Not protected yet')}</h2>
+      <h2 class="row-head flush">Back up, replace or remove the key ${n.encrypted ? statusPill('ok', 'Encrypted')
+        : n.isProtected ? statusPill('ok', 'Asks for your passkey') : statusPill('warn', 'Not protected yet')}</h2>
       <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.
-        ${n.locked ? 'These actions ask for the passkey of one of the names above, and so do changes to those names, to the sign-in address and to the resolver.'
-        : n.unlocked ? 'The <code>unlock</code> file in Clau’s data folder lets anyone on this page do all of this without a passkey. Delete it when you’re done.'
-        : 'Add a name above to protect the key: until then, anyone who can open this page can take it.'}</p>
+        ${n.isProtected ? `These actions ask for ${n.encrypted ? `${n.names.length ? 'the passkey of one of the names above, or ' : ''}the password` : 'the passkey of one of the names above'}, and so do changes to those names, to the sign-in address and to the resolver.`
+        : 'Set a password or add a name above: until then, anyone who can open this page can take the key.'}</p>
       <div class="actions"><button type="button" data-nostr="export">Show the nsec</button>
+        ${n.encrypted ? '<button type="button" data-nostr="password">Change the password</button>' : ''}
         <button type="button" data-nostr="remove">Remove the key from Clau</button></div>
       <div id="nostr-export"></div>
       <details class="remove">
@@ -428,7 +463,7 @@ function nostrPage(n) {
 
 async function nostrAction(request, message, asks = false) {
   try {
-    const result = await withPasskey(request, asks);
+    const result = await withProof(request, asks);
     if (!result) return;
     nostrState = result.confirmed ? await api('GET', '/api/nostr') : result;
     render();
@@ -441,19 +476,25 @@ async function nostrAction(request, message, asks = false) {
 function bindNostr() {
   const panel = document.getElementById('nostr');
   if (!panel) return;
+  for (const button of panel.querySelectorAll('[data-nostr="unlock"]')) {
+    button.onclick = () => nostrAction(() => api('POST', '/api/nostr/unlock'), 'Unlocked. Your apps can sign again.', true);
+  }
+  for (const button of panel.querySelectorAll('[data-nostr="password"]')) {
+    button.onclick = () => nostrAction(() => api('POST', '/api/nostr/password'), 'Password set. The key is encrypted.', true);
+  }
   for (const button of panel.querySelectorAll('[data-nostr="generate"]')) {
     button.onclick = () => {
       // Protected: the passkey page explains it and asks
-      if (nostrState.hasKey && !nostrState.locked && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.', nostrState.locked);
+      if (nostrState.hasKey && !nostrState.isProtected && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.', nostrState.isProtected);
     };
   }
   for (const form of panel.querySelectorAll('#nostr-import')) {
     form.onsubmit = event => {
       event.preventDefault();
-      if (nostrState.hasKey && !nostrState.locked && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
+      if (nostrState.hasKey && !nostrState.isProtected && !confirm('Replace your Nostr key with this one? Apps are disconnected.')) return;
       const nsec = form.querySelector('#nsec').value;
-      nostrAction(() => api('POST', '/api/nostr/key', {nsec}), 'Key imported.', nostrState.locked);
+      nostrAction(() => api('POST', '/api/nostr/key', {nsec}), 'Key imported.', nostrState.isProtected);
     };
   }
   const settingsForm = document.getElementById('nostr-settings');
@@ -471,15 +512,15 @@ function bindNostr() {
       event.preventDefault();
       const name = Clau.cleanName(document.getElementById('nostr-name').value);
       if (!name) return;
-      // The first name shows that its passkey works; later ones take a current name's
-      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`, !nostrState.unlocked && !nostrState.names.includes(name));
+      // The first name shows that its passkey works; later ones take a current name's, or the password
+      nostrAction(() => api('PUT', '/api/nostr', {names: [...nostrState.names, name]}), `${name} added. Publish its record.`, !nostrState.names.includes(name));
     };
   }
   for (const button of panel.querySelectorAll('[data-nostr-forget]')) {
     button.onclick = () => {
       const name = button.dataset.nostrForget;
-      if (!nostrState.locked && !confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
-      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`, nostrState.locked && nostrState.names.length > 1);
+      if (!nostrState.isProtected && !confirm(`Remove ${name} from this key? Apps stay connected, but you can no longer approve new ones with ${name}’s passkey. Its _nostr record stays in your zone until you delete it.`)) return;
+      nostrAction(() => api('PUT', '/api/nostr', {names: nostrState.names.filter(x => x !== name)}), `${name} removed.`, nostrState.isProtected && nostrState.names.length > 1);
     };
   }
   const exportButton = panel.querySelector('[data-nostr="export"]');
@@ -488,7 +529,7 @@ function bindNostr() {
       let nsec;
       try {
         // Protected: the nsec appears on the HTTPS page, never here
-        ({nsec} = (await withPasskey(() => api('POST', '/api/nostr/key/export'), nostrState.locked)) || {});
+        ({nsec} = (await withProof(() => api('POST', '/api/nostr/key/export'), nostrState.isProtected)) || {});
       } catch (e) {
         return toast(e.message, true);
       }
@@ -501,8 +542,8 @@ function bindNostr() {
   const removeButton = panel.querySelector('[data-nostr="remove"]');
   if (removeButton) {
     removeButton.onclick = () => {
-      if (!nostrState.locked && !confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.', nostrState.locked);
+      if (!nostrState.isProtected && !confirm('Remove your Nostr key from Clau? Apps are disconnected, and the key is gone unless you backed it up. This can’t be undone.')) return;
+      nostrAction(() => api('POST', '/api/nostr/key/remove'), 'Key removed.', nostrState.isProtected);
     };
   }
   // Rename in place: the name becomes a text field until saved or cancelled
@@ -551,7 +592,11 @@ function settingsPage() {
         <label for="resolver">Handshake resolver</label>
         <span class="hint">Where Clau looks up your records. The default is Dit on this Umbrel.</span>
         <input id="resolver" value="${esc(s.resolver)}" autocomplete="off" spellcheck="false">
-        ${s.locked ? '<p class="note">Changing these takes your passkey: they decide which passkeys Clau believes, and those protect your Nostr key.</p>' : ''}
+        ${s.confirmed ? `<p class="warn">Clau’s settings file was changed outside this page. Passkeys are still checked with what you confirmed:
+          <code>https://${esc(s.confirmed.hostname)}</code> and <code>${esc(s.confirmed.resolver)}</code>. If you didn’t change it, someone
+          reached your Umbrel’s files. Enter those values and save to put them back.</p>` : ''}
+        ${s.sealed ? '<p class="note">To change these, first unlock your Nostr key on the <a href="#/nostr">Nostr page</a>.</p>'
+          : s.isProtected ? '<p class="note">Changing these takes your passkey or the key’s password: they decide which passkeys Clau believes, and those protect your Nostr key.</p>' : ''}
         <div class="actions"><button type="submit" class="primary">Save</button></div>
       </form>
     </section>
@@ -577,11 +622,11 @@ function bindSettings() {
     const first = !settings.hostname;
     const resolver = document.getElementById('resolver').value;
     const newAddress = Clau.cleanName(hostname).replace(/^https?:\/\//, '') !== settings.hostname;
-    if (settings.hostname && !settings.locked && newAddress &&
+    if (settings.hostname && !settings.isProtected && newAddress &&
         !confirm('Passkeys and records made for the old address stop working. Change it anyway?')) return;
     try {
-      const result = await withPasskey(() => api('PUT', '/api/settings', {hostname, resolver}),
-        settings.locked && (newAddress || resolver.trim() !== settings.resolver));
+      const result = await withProof(() => api('PUT', '/api/settings', {hostname, resolver}),
+        settings.isProtected && (newAddress || resolver.trim() !== settings.resolver));
       if (!result) return;
       settings = result.confirmed ? await api('GET', '/api/settings') : result;
       // Records depend on the address: check every name again
@@ -621,10 +666,12 @@ function overviewPage() {
       <a class="tile" href="#/nostr">
         <span class="tile-label">Nostr signer</span>
         ${!n || !n.hasKey ? `<strong>Off</strong>${statusPill('todo', 'No key')}<span class="note">Keep your Nostr key here and sign with your passkey.</span>`
+          : n.sealed ? `<strong>Locked</strong>${statusPill('warn', 'Enter the password')}<span class="note">Your Nostr apps can’t sign until then.</span>`
           : `<strong class="name">${esc(shortKey(n.npub))}</strong>
             <span class="tile-pills">${n.relayStatus.length ? relaysPill(n) : ''}
               ${statusPill(n.connections.length ? 'ok' : 'todo', n.connections.length === 1 ? '1 app' : `${n.connections.length} apps`)}
-              ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'Add a name')}</span>`}
+              ${n.names.length ? recordsPill(n.records) : statusPill('todo', 'Add a name')}
+              ${n.encrypted ? '' : statusPill('warn', 'Not encrypted')}</span>`}
       </a>
     </div>`;
 }
@@ -645,7 +692,7 @@ function sideStatus() {
   const n = nostrState;
   el.innerHTML = `<span class="dot ${settings.hostname ? 'ok' : 'todo'}"></span>
     <span><strong>${esc(settings.hostname || 'No address yet')}</strong>
-    <span class="detail">${n && n.hasKey ? `Nostr signer on · ${n.connections.length} ${n.connections.length === 1 ? 'app' : 'apps'}` : 'Nostr signer off'}</span></span>`;
+    <span class="detail">${n && n.sealed ? 'Nostr signer locked' : n && n.hasKey ? `Nostr signer on · ${n.connections.length} ${n.connections.length === 1 ? 'app' : 'apps'}` : 'Nostr signer off'}</span></span>`;
 }
 
 function render() {
