@@ -12,7 +12,7 @@ the Nostr apps you approve with the same passkey.
 Sibling apps: [Dit](https://github.com/galetaire/dit) (Handshake resolver and
 DANE proxy), [Castell](https://github.com/galetaire/castell) (HTTPS sites for
 Handshake names), [Arrel](https://github.com/galetaire/arrel) (nameserver whose
-DNSSEC keys only you hold), [Finestra](https://github.com/galetaire/finestra).
+DNSSEC keys only you hold).
 
 ## How a sign-in works
 
