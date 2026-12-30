@@ -94,6 +94,7 @@ function startRelay(port = 0) {
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => resolve({
     url: `ws://127.0.0.1:${server.address().port}`,
     events,
+    clients,
     // Drop every connection (to test reconnecting)
     disconnect() {
       for (const c of clients) c.socket.destroy();

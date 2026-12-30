@@ -243,10 +243,7 @@ async function checkName(body) {
 
 // ---------- login ----------
 
-const login = createLogin({
-  dataDir: settings.DATA,
-  legacy: {waiting: signer.isEncrypted, open: signer.decrypt},
-});
+const login = createLogin({dataDir: settings.DATA, signer});
 // Sent as a header, not a cookie: cookies are shared by every port of the
 // Umbrel's address, so other apps would receive it
 const sessionOf = req => req.headers['x-clau-session'];

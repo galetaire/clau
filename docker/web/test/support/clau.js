@@ -1,7 +1,9 @@
 'use strict';
 
-// A running Clau (server.js) for tests, with a stand-in relay and no resolver.
+// A running Clau (server.js) for tests, with a stand-in relay and a resolver
+// that answers at once that there are no records.
 const {spawn} = require('child_process');
+const dgram = require('dgram');
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -21,10 +23,22 @@ async function freePorts() {
   return {admin, pub};
 }
 
+async function startResolver() {
+  const server = dgram.createSocket('udp4');
+  server.on('message', (query, from) => {
+    const answer = Buffer.from(query);
+    answer.writeUInt16BE(0x81a0, 2); // a validated answer, without records
+    server.send(answer, from.port, from.address);
+  });
+  await new Promise(resolve => server.bind(0, '127.0.0.1', resolve));
+  return server;
+}
+
 async function createClau() {
   const PORTS = await freePorts();
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-lock-'));
   const relay = await startRelay();
+  const resolver = await startResolver();
   let clau;
 
   let session = '';
@@ -67,13 +81,14 @@ async function createClau() {
     await stop();
     use('');
     fs.rmSync(file('login.json'), {force: true});
-    fs.writeFileSync(file('settings.json'), JSON.stringify({hostname: HOST, resolver: '127.0.0.1:9', names: []}));
+    fs.writeFileSync(file('settings.json'), JSON.stringify({hostname: HOST, resolver: `127.0.0.1:${resolver.address().port}`, names: []}));
     fs.writeFileSync(file('nostr.json'), JSON.stringify(nostr));
     await restart();
   }
   async function close() {
     await stop();
     await relay.close();
+    resolver.close();
     fs.rmSync(dir, {recursive: true, force: true});
   }
   return {PORTS, SECRET, relay, admin, pub, use, stored, file, start, restart, stop, close};

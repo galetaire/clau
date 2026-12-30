@@ -47,11 +47,14 @@ keys live in DNS. `settings.json` holds the hostname of Clau's sign-in pages and
 the resolver it asks.
 
 The [Nostr signer](#nostr-signer), if you use it, is different: `nostr.json`
-holds your **Nostr secret key**, plus the apps you connected. It isn't
-encrypted: anyone who reaches your Umbrel's terminal, files or backups can
-copy it. Keep your own copy of the nsec as well: the setup page shows it.
+holds your **Nostr secret key**, plus its names and the apps you connected. It's
+encrypted with the setup page's password (scrypt and AES-256-GCM), which Clau
+keeps nowhere. **If you forget the password, nobody can recover the key**: keep
+your own copy of the nsec outside the Umbrel. The setup page shows it.
 
-`login.json` holds a hash of the setup page's password, never the password.
+Up to 0.6.3, and in 0.8.0, the key wasn't encrypted. Clau encrypts it the first
+time you log in after updating, but backups made before that still hold it
+unencrypted.
 
 ## Setup
 
@@ -115,12 +118,18 @@ the relays they name.
 
 - The setup page asks for **its own password**, on top of the Umbrel login;
   you choose it the first time you open the page. It logs out after half an
-  hour unused, and wrong passwords slow down after five. If you forget it,
-  delete `login.json` in Clau's data folder (usually
-  `~/umbrel/app-data/clau-id/data`) and choose a new one. The page is plain
-  HTTP behind Umbrel, so use a password you don't use elsewhere. It keeps
-  people and other apps out of the page, not someone who can read the
-  Umbrel's files: protect the Umbrel's login with two-factor authentication.
+  hour unused, and wrong passwords slow down after five. The page is plain
+  HTTP behind Umbrel, so use a password you don't use elsewhere.
+- That password also **encrypts the Nostr key**, and only memory holds the
+  unlocked key. After Clau or the Umbrel restarts, Nostr apps can't sign until
+  you log in; signing in to sites keeps working.
+- There is **no way to reset it**. If you forget it, start over: uninstall Clau
+  and install it again, set the same sign-in address (so passkeys and records
+  keep working), import your nsec and connect your apps again.
+- Encryption protects a copied file, disk or backup. It can't stop someone who
+  **controls the Umbrel** while Clau is unlocked: they could read the key from
+  memory, or change Clau to capture the password. Protect the Umbrel's login
+  with two-factor authentication.
 - It also only accepts connections routed by Umbrel, and changes need an
   `X-Clau` header. The public port (4750)
   serves only the sign-in pages, a lookup limited to `_idmanager` and `_auth`

@@ -1,14 +1,18 @@
 'use strict';
 
-// The setup page's password, on top of the Umbrel login. Only its scrypt hash
-// is kept, in DATA/login.json: delete that file to choose a new password.
-// Sessions live in memory, so a restart logs everyone out.
+// The setup page's password, on top of the Umbrel login. It's also what
+// encrypts the Nostr signer's file (lib/vault.js), so there is no hash to
+// reset and no way back in without it: the password is right if it opens the
+// file. Sessions live in memory, so a restart logs everyone out.
+//
+// DATA/login.json, a scrypt hash, is Clau 0.8.0's. It's only used while a Nostr
+// key isn't encrypted yet: the setup page first asks to save its nsec.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const vault = require('./vault');
 
 const KDF = {N: 2 ** 16, r: 8, p: 1};
-const MIN_LENGTH = 8;
 const IDLE = 30 * 60 * 1000;
 const FREE_TRIES = 5; // wrong passwords before each one has to wait
 const MAX_WAIT = 15 * 60 * 1000;
@@ -25,17 +29,17 @@ const hash = (password, salt, {N, r, p}) => new Promise((resolve, reject) => {
   crypto.scrypt(Buffer.from(String(password).normalize('NFKC'), 'utf8'), salt, 32, {N, r, p, maxmem: 256 * 1024 * 1024}, (e, key) => (e ? reject(e) : resolve(key)));
 });
 
-// legacy: a Nostr key encrypted by Clau 0.7.0. While there is one, its password
-// is the one to enter, and becomes this password:
-//   waiting(): is there one; open(password): decrypts it, or false if wrong
-function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
+// signer: isEncrypted(), isLocked(), hasKey(), problem(), and
+// checkPassword(password), which also unlocks it, and encrypt(password)
+function createLogin({dataDir, signer, idle = IDLE, firstWait = 30 * 1000}) {
   const file = path.join(dataDir, 'login.json');
   const sessions = new Map(); // token -> last use
   let wrong = 0;
   let waitUntil = 0;
   let busy = false;
+  let weak = false; // the password that logged in is too short to encrypt with
 
-  // null if there is no password yet. An unreadable file is not "no password"
+  // null if there is no login.json. An unreadable one is not "no password"
   function load() {
     let text;
     try {
@@ -50,10 +54,10 @@ function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
     } catch (e) {
       // below
     }
-    throw new LoginError(409, 'login.json in Clau’s data folder is damaged. Delete it to choose a new password.');
+    throw new LoginError(409, 'login.json in Clau’s data folder is damaged.');
   }
 
-  async function save(password) {
+  async function saveHash(password) {
     const salt = crypto.randomBytes(16);
     const result = await hash(password, salt, KDF);
     fs.mkdirSync(dataDir, {recursive: true});
@@ -62,8 +66,20 @@ function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
     fs.renameSync(tmp, file);
   }
 
+  // From here on, only this password opens the signer's file
+  async function encrypt(password) {
+    await signer.encrypt(password);
+    // The hash would be an easier way to guess the password
+    fs.rmSync(file, {force: true});
+    weak = false;
+  }
+
   function checkNew(password) {
-    if ([...String(password || '')].length < MIN_LENGTH) throw new LoginError(400, `Use at least ${MIN_LENGTH} characters.`);
+    const problem = vault.weakness(password);
+    if (problem) throw new LoginError(400, problem);
+  }
+  function checkFile() {
+    if (signer.problem()) throw new LoginError(409, signer.problem());
   }
 
   function open() {
@@ -72,11 +88,12 @@ function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
     return token;
   }
 
-  // One password at a time (each takes 64 MB), slower after a few wrong ones
+  // One password at a time (each takes up to 128 MB), slower after a few wrong ones
   async function exclusive(work) {
     if (busy) throw new LoginError(429, 'Clau is checking another password. Try again in a moment.');
     busy = true;
     try {
+      checkFile();
       return await work();
     } finally {
       busy = false;
@@ -86,11 +103,12 @@ function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
     const wait = waitUntil - Date.now();
     if (wait > 0) throw new LoginError(429, `Too many wrong passwords. Try again in ${wait > 60000 ? `${Math.ceil(wait / 60000)} minutes` : `${Math.ceil(wait / 1000)} seconds`}.`);
     let ok;
-    if (legacy.waiting()) {
-      ok = await legacy.open(password).catch(e => {
+    if (signer.isEncrypted()) {
+      ok = await signer.checkPassword(password).catch(e => {
         throw new LoginError(409, e.message);
       });
-      if (ok) await save(password);
+      // Left behind if Clau stopped right after encrypting
+      if (ok) fs.rmSync(file, {force: true});
     } else {
       const saved = load();
       if (!saved) throw new LoginError(400, 'Choose a password first.');
@@ -114,26 +132,39 @@ function createLogin({dataDir, legacy, idle = IDLE, firstWait = 30 * 1000}) {
 
   return {
     isOpen,
+    // unprotected: logged in, but the file isn't encrypted yet (see change)
     status(token) {
-      const old = legacy.waiting();
-      return {loggedIn: isOpen(token), needsPassword: !old && !load(), encryptedKey: old};
+      checkFile();
+      const loggedIn = isOpen(token);
+      return {
+        loggedIn,
+        needsPassword: !signer.isEncrypted() && !load(),
+        locked: signer.isLocked(),
+        unprotected: loggedIn && !signer.isEncrypted() ? {hasKey: signer.hasKey(), weak} : null,
+      };
     },
     // The first password; whoever is in the Umbrel session chooses it
     create: password => exclusive(async () => {
-      if (legacy.waiting() || load()) throw new LoginError(400, 'Clau already has a password.');
+      if (signer.isEncrypted() || load()) throw new LoginError(400, 'Clau already has a password.');
       checkNew(password);
-      await save(password);
+      if (signer.hasKey()) await saveHash(password); // encrypted once the nsec is saved
+      else await encrypt(password);
       return open();
     }),
     login: password => exclusive(async () => {
       await check(password);
+      if (!signer.isEncrypted()) {
+        weak = !!vault.weakness(password);
+        if (!weak && !signer.hasKey()) await encrypt(password);
+      }
       return open();
     }),
-    // Logs out everyone else
+    // Logs out everyone else. Also what encrypts a key for the first time,
+    // with the same password (next = current) or a longer one
     change: (current, next) => exclusive(async () => {
       checkNew(next);
       await check(current);
-      await save(next);
+      await encrypt(next);
       sessions.clear();
       return open();
     }),

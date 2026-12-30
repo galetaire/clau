@@ -1,33 +1,22 @@
 'use strict';
 
-// The setup page's password (lib/login.js), against a running Clau, and the
-// upgrade from 0.7.0, which could encrypt the Nostr key with a password.
+// The setup page's password (lib/login.js), which also encrypts the Nostr key,
+// against a running Clau. See also lock.test.js and upgrade.test.js.
 const assert = require('assert/strict');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const {test, before, after} = require('node:test');
 const nostr = require('../lib/nostr');
-const {createLogin} = require('../lib/login');
 const {createClau} = require('./support/clau');
+const {PASSWORD, loginHelpers} = require('./support/login');
 
-const PASSWORD = 'a good password';
 let c;
+let login, create, change, status, assertEncrypted;
 before(async () => {
   c = await createClau();
+  ({login, create, change, status, assertEncrypted} = loginHelpers(c));
 });
 after(() => c.close());
-
-const login = async password => {
-  const res = await c.admin('POST', '/api/login', {password});
-  if (res.body.session) c.use(res.body.session);
-  return res;
-};
-const create = async password => {
-  const res = await c.admin('POST', '/api/login/create', {password});
-  if (res.body.session) c.use(res.body.session);
-  return res;
-};
 
 test('without logging in, the setup page\'s API gives and does nothing', async () => {
   await c.start();
@@ -49,18 +38,23 @@ test('without logging in, the setup page\'s API gives and does nothing', async (
   assert.equal((await c.pub('POST', '/api/login/create', {password: PASSWORD})).status, 405);
 });
 
-test('choosing the password, logging in and out, and changing it', async () => {
-  await c.start();
-  assert.deepEqual((await c.admin('GET', '/api/login')).body, {loggedIn: false, needsPassword: true, encryptedKey: false});
+test('a new install: the password encrypts from the start, and changing it re-encrypts', async () => {
+  await c.start({});
+  fs.rmSync(c.file('nostr.json'));
+  await c.restart();
+  assert.deepEqual(await status(), {loggedIn: false, needsPassword: true, locked: false, unprotected: null});
   assert.match((await login(PASSWORD)).body.error, /Choose a password/);
-  assert.match((await create('short')).body.error, /8 characters/);
+  assert.match((await create('elevenchars')).body.error, /12 characters/);
+  assert.match((await create('aaaaaaaaaaaaaaaa')).body.error, /too easy/);
   assert.equal((await create(PASSWORD)).status, 200);
-  assert.equal((await c.admin('GET', '/api/nostr')).body.names[0], 'galetaire');
+  assert.deepEqual(await status(), {loggedIn: true, needsPassword: false, locked: false, unprotected: null});
+  await c.admin('POST', '/api/nostr/key', {nsec: nostr.nsec(c.SECRET)});
+  await c.admin('PUT', '/api/nostr', {names: ['galetaire']});
   assert.equal((await c.admin('POST', '/api/nostr/key/export')).body.nsec, nostr.nsec(c.SECRET));
-  assert.doesNotMatch(fs.readFileSync(c.file('login.json'), 'utf8'), /a good password/);
+  assertEncrypted(PASSWORD);
   // Only the first time
   c.use('');
-  assert.match((await create('someone else')).body.error, /already has a password/);
+  assert.match((await create('someone else’s')).body.error, /already has a password/);
 
   assert.equal((await login('not the password')).status, 403);
   const first = (await login(PASSWORD)).body.session;
@@ -68,66 +62,26 @@ test('choosing the password, logging in and out, and changing it', async () => {
   assert.notEqual(first, second);
   assert.equal((await c.admin('POST', '/api/logout')).status, 200);
   assert.equal((await c.admin('GET', '/api/settings')).status, 401);
+  // Logging out doesn't lock the signer
+  assert.equal((await c.pub('GET', '/api/nostr/info')).body.enabled, true);
 
   c.use(first);
-  assert.match((await c.admin('POST', '/api/login/change', {password: 'wrong', newPassword: 'the next password'})).body.error, /Wrong/);
+  assert.match((await change('wrong', 'the next password')).body.error, /Wrong/);
   const third = (await login(PASSWORD)).body.session;
   c.use(first);
-  const changed = (await c.admin('POST', '/api/login/change', {password: PASSWORD, newPassword: 'the next password'})).body.session;
-  for (const [token, status] of [[first, 401], [third, 401], [changed, 200]]) {
+  const changed = (await change(PASSWORD, 'the next password')).body.session;
+  for (const [token, code] of [[first, 401], [third, 401], [changed, 200]]) {
     c.use(token);
-    assert.equal((await c.admin('GET', '/api/settings')).status, status);
+    assert.equal((await c.admin('GET', '/api/settings')).status, code);
   }
+  assertEncrypted(PASSWORD, 'the next password');
   assert.equal((await login(PASSWORD)).status, 403);
 
-  // A restart logs out, and keeps the password; without the file, a new one
+  // A restart logs out and locks; only the new password unlocks
   await c.restart();
   c.use(changed);
   assert.equal((await c.admin('GET', '/api/settings')).status, 401);
+  assert.equal((await login(PASSWORD)).status, 403);
   assert.equal((await login('the next password')).status, 200);
-  c.use('');
-  fs.writeFileSync(c.file('login.json'), '{');
-  assert.match((await create(PASSWORD)).body.error, /damaged/);
-  fs.rmSync(c.file('login.json'));
-  assert.equal((await c.admin('GET', '/api/login')).body.needsPassword, true);
-});
-
-test('a key encrypted by 0.7.0: its password logs in, and decrypts it with its names and apps', async () => {
-  const old = JSON.parse(fs.readFileSync(path.join(__dirname, 'support', 'nostr-0.7.0.json'), 'utf8'));
-  await c.start(old);
-  assert.deepEqual((await c.admin('GET', '/api/login')).body, {loggedIn: false, needsPassword: false, encryptedKey: true});
-  // Nobody can choose another password and lose the key
-  assert.match((await create(PASSWORD)).body.error, /already/);
-  assert.equal((await login(PASSWORD)).status, 403);
-  assert.deepEqual(c.stored(), old);
-
-  assert.equal((await login('correct horse battery staple')).status, 200);
-  const state = (await c.admin('GET', '/api/nostr')).body;
-  assert.deepEqual([state.names, state.connections.map(x => x.name)], [['galetaire', 'belikebill'], ['My app']]);
-  assert.equal(c.stored().secretKey, c.SECRET);
-  assert.equal(c.stored().trust, undefined);
-  // From now on it's the login password, and the signer works after a restart
-  await c.restart();
-  assert.deepEqual((await c.pub('GET', '/api/nostr/info')).body.names, ['galetaire', 'belikebill']);
-  assert.equal((await login(PASSWORD)).status, 403);
-  assert.equal((await login('correct horse battery staple')).status, 200);
-});
-
-test('sessions end when unused, and guessing is slowed down', async () => {
-  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clau-login-'));
-  const l = createLogin({dataDir, idle: 300, firstWait: 60000, legacy: {waiting: () => false}});
-  const token = await l.create(PASSWORD);
-  for (let i = 0; i < 3; i++) {
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(l.isOpen(token), true);
-  }
-  await new Promise(resolve => setTimeout(resolve, 400));
-  assert.equal(l.isOpen(token), false);
-
-  const two = await Promise.allSettled([l.login('a'), l.login('b')]);
-  assert.equal(two.filter(r => /another password/.test(r.reason.message)).length, 1);
-  for (let i = 0; i < 4; i++) await assert.rejects(l.login('wrong'), /Wrong password/);
-  await assert.rejects(l.login(PASSWORD), /Too many wrong passwords/);
-  await assert.rejects(l.change(PASSWORD, 'the next password'), /Too many wrong passwords/);
-  fs.rmSync(dataDir, {recursive: true, force: true});
+  assert.equal((await c.admin('POST', '/api/nostr/key/export')).body.nsec, nostr.nsec(c.SECRET));
 });

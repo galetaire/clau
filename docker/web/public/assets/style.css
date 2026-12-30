@@ -193,3 +193,5 @@ body.setup.logged-out main { min-height: 100vh; align-items: center; justify-con
 body.setup.logged-out main > .login-panel { max-width: 440px; }
 .login-panel img { border-radius: 12px; display: block; margin-bottom: 14px; }
 .login-panel details { margin-top: 16px; }
+.tick { display: flex; align-items: center; gap: 8px; }
+.tick input { width: auto; margin: 0; }

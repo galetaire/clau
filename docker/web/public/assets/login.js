@@ -296,6 +296,7 @@ const shortKey = text => (text.length > 20 ? `${text.slice(0, 12)}…${text.slic
 
 async function nostrInfo() {
   const nostr = await api('GET', '/api/nostr/info');
+  if (nostr.locked) throw new Error('Clau is locked since it last started. Log in to its setup page on your Umbrel to unlock the Nostr key, then reload this page.');
   if (!nostr.enabled) throw new Error('Clau’s Nostr signer isn’t set up. Add a key and a name in Clau’s setup page.');
   return nostr;
 }

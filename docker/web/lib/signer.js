@@ -9,7 +9,9 @@
 //   approval page (for apps that support it).
 // Once approved, an app may use every method until you remove it (or it logs out).
 //
-// The key is the one secret Clau keeps: DATA/nostr.json, readable by Clau only.
+// The key is the one secret Clau keeps, in DATA/nostr.json with the names and
+// apps. The file is encrypted with the setup page's password (lib/login.js), so
+// after a restart the signer stays locked until someone logs in.
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -30,6 +32,7 @@ const MAX_CONNECTIONS = 50;
 const MAX_NAMES = 20;
 const EVENT_WINDOW = 10 * 60; // seconds: requests older or newer than this are ignored
 const RELAY_RE = /^wss?:\/\/[^\s,"\\]{1,200}$/i;
+const LOCKED = 'Clau is locked since it last started. Log in to its setup page on your Umbrel to unlock the Nostr key.';
 const HEX64 = /^[0-9a-f]{64}$/;
 
 const newId = (bytes = 16) => crypto.randomBytes(bytes).toString('hex');
@@ -71,7 +74,9 @@ function parseNostrConnect(uri) {
 //   as one of the key's names
 function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   const file = path.join(dataDir, 'nostr.json');
-  let sealed = null; // a file encrypted by Clau 0.7.0, until its password is entered
+  let sealed = null; // the encrypted content, while locked
+  let lock = null; // what encrypts it, once unlocked: {key, kdf}
+  let damaged = ''; // why the file can't be used
   let store = load();
   const approvals = new Map(); // id -> pending approval
   const links = new Map(); // bunker secret -> {expires, approvedWith}
@@ -82,27 +87,37 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   // record); approving an app takes the passkey of any of them. Before 0.6.0
   // there was one name, in `name`.
   function load() {
-    const empty = {secretKey: '', names: [], relays: DEFAULT_RELAYS, connections: {}};
+    let text;
     try {
-      const {name, ...data} = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (data.sealed) {
-        sealed = data.sealed;
-        return empty;
-      }
-      const names = Array.isArray(data.names) ? data.names : name ? [name] : [];
-      const relays = sameRelays(data.relays, OLD_DEFAULT_RELAYS) ? DEFAULT_RELAYS : data.relays;
-      return {...empty, ...data, names, ...(relays ? {relays} : {})};
+      text = fs.readFileSync(file, 'utf8');
     } catch (e) {
-      return empty;
+      if (e.code !== 'ENOENT') damaged = 'Clau can’t read nostr.json in its data folder.';
+      return current({});
     }
+    try {
+      const data = JSON.parse(text);
+      if (!data.sealed) return current(data);
+      sealed = data.sealed;
+    } catch (e) {
+      // Not "no key": choosing a password would write over it
+      damaged = 'nostr.json in Clau’s data folder is damaged. Restore it from a backup, or delete it to start over, and restart Clau.';
+    }
+    return current({});
+  }
+
+  // Older versions' content, as this one keeps it. trust: 0.7.0's copy of the settings
+  function current({name, trust, ...data}) {
+    const names = Array.isArray(data.names) ? data.names : name ? [name] : [];
+    const relays = !data.relays || sameRelays(data.relays, OLD_DEFAULT_RELAYS) ? DEFAULT_RELAYS : data.relays;
+    return {secretKey: '', connections: {}, ...data, names, relays};
   }
 
   function save() {
     // Writing now would lose the key inside
-    if (sealed) throw new Error('Enter the Nostr key’s password first.');
+    if (sealed || damaged) throw new Error(damaged || LOCKED);
     fs.mkdirSync(dataDir, {recursive: true});
     const tmp = `${file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(store, null, 2) + '\n', {mode: 0o600});
+    fs.writeFileSync(tmp, JSON.stringify(lock ? {sealed: vault.seal(store, lock)} : store, null, 2) + '\n', {mode: 0o600});
     fs.renameSync(tmp, file);
     try {
       fs.chmodSync(file, 0o600);
@@ -275,6 +290,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
   }
 
   function requireReady() {
+    if (sealed) throw new Error(LOCKED);
     if (!store.secretKey) throw new Error('Clau has no Nostr key yet. Add one in Clau’s setup page.');
     if (!store.names.length) throw new Error('Add a Handshake name for your Nostr key in Clau’s setup page.');
     if (!origin()) throw new Error('Set Clau’s sign-in address first.');
@@ -294,19 +310,33 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     start() {
       syncRelays();
     },
-    // A key encrypted by Clau 0.7.0 is decrypted for good with its password.
-    // false if it's the wrong one
-    isEncrypted: () => !!sealed,
-    async decrypt(password) {
-      const data = await vault.open(sealed, password);
-      if (!data) return false;
-      // trust: 0.7.0's copy of the settings, not used any more
-      const {trust, ...rest} = data;
-      store = rest;
+    problem: () => damaged,
+    hasKey: () => !!store.secretKey,
+    isEncrypted: () => !!(sealed || lock),
+    isLocked: () => !!sealed,
+    // Is it the file's password? If locked, the right one also unlocks it,
+    // until Clau stops
+    async checkPassword(password) {
+      if (!sealed) return !!lock && vault.matches(password, lock);
+      const opened = await vault.open(sealed, password);
+      if (!opened) return false;
+      store = current(opened.value);
+      lock = opened.lock;
       sealed = null;
-      save();
       syncRelays();
       return true;
+    },
+    // Encrypts the file with this password from now on (the first, or a new one)
+    async encrypt(password) {
+      if (sealed) throw new Error(LOCKED);
+      const old = lock;
+      lock = await vault.createLock(password);
+      try {
+        save();
+      } catch (e) {
+        lock = old; // what's on disk is still the old one's
+        throw e;
+      }
     },
     stop() {
       pool.close();
@@ -324,7 +354,7 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
     },
     publicInfo() {
       const pk = pubkey();
-      return {enabled: !!(pk && store.names.length), names: store.names, name: store.names[0] || '', npub: pk ? nostr.npub(pk) : ''};
+      return {enabled: !!(pk && store.names.length), locked: !!sealed, names: store.names, name: store.names[0] || '', npub: pk ? nostr.npub(pk) : ''};
     },
 
     setKey({generate, nsec}) {

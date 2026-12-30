@@ -306,7 +306,7 @@ function nostrPage(n) {
   if (!n.hasKey) {
     return `${head}<div id="nostr" class="page-body"><section class="panel">
       <h2>Add your key</h2>
-      <p>Clau keeps it in its data folder, so it’s in your Umbrel’s backups. Apps never see it: they ask Clau to sign.</p>
+      <p>Clau keeps it encrypted with your password. Apps never see it: they ask Clau to sign.</p>
       ${keyForms(false)}
     </section></div>`;
   }
@@ -370,7 +370,8 @@ function nostrPage(n) {
 
     <section class="panel">
       <h2>Back up, replace or remove the key</h2>
-      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.</p>
+      <p class="note">Your nsec controls your Nostr identity. Anyone who has it can post as you, forever.
+        Save it outside this Umbrel: if you forget Clau’s password, it’s the only way to get your identity back.</p>
       <div class="actions"><button type="button" data-nostr="export">Show the nsec</button>
         <button type="button" data-nostr="remove">Remove the key from Clau</button></div>
       <div id="nostr-export"></div>
@@ -399,7 +400,11 @@ function bindNostr() {
   for (const button of panel.querySelectorAll('[data-nostr="generate"]')) {
     button.onclick = () => {
       if (nostrState.hasKey && !confirm('Replace your Nostr key with a new one? Apps are disconnected, and the old key is gone from Clau unless you backed it up.')) return;
-      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created.');
+      nostrAction(() => api('POST', '/api/nostr/key', {generate: true}), 'New key created. Save its nsec now.').then(() => {
+        const show = document.querySelector('[data-nostr="export"]');
+        if (show) show.click();
+        document.getElementById('nostr-export')?.scrollIntoView({block: 'center'});
+      });
     };
   }
   for (const form of panel.querySelectorAll('#nostr-import')) {
@@ -503,9 +508,10 @@ async function showLogin(message = '') {
     <img src="/assets/icon.png" alt="" width="56" height="56">
     <h1>${first ? 'Choose a password for Clau' : 'Log in to Clau'}</h1>
     ${message ? `<p class="muted">${esc(message)}</p>` : ''}
-    ${first ? '<p>Clau’s setup page asks for it from now on, on top of your Umbrel login. Use one you don’t use elsewhere, and keep it in your password manager.</p>' : ''}
-    ${status.encryptedKey ? `<p>Enter the password you set for your Nostr key. It becomes Clau’s password, and Clau goes back to storing the key
-      without encryption, so your apps can sign without unlocking it after each restart.</p>` : ''}
+    ${first ? `<p>It opens this page and encrypts your Nostr key. At least 12 characters: four or five random words work well.
+      Use one you don’t use elsewhere.</p>
+      <p class="warn"><strong>It can’t be recovered.</strong> Keep it in your password manager.</p>` : ''}
+    ${status.locked ? '<p>Clau has restarted, so its Nostr key is locked. Your Nostr apps can sign again once you log in.</p>' : ''}
     <form id="login" class="stack" novalidate>
       <input type="text" name="username" autocomplete="username" value="Clau" hidden>
       <label for="login-password">Password</label>
@@ -514,9 +520,11 @@ async function showLogin(message = '') {
       <div class="actions"><button type="submit" class="primary">${first ? 'Save and continue' : 'Log in'}</button></div>
     </form>
     <div id="login-error"></div>
-    ${first || status.encryptedKey ? '' : `<details class="remove"><summary>Forgot it?</summary>
-      <p class="note">On the Umbrel’s terminal, delete the file <code>login.json</code> in Clau’s data folder, usually
-        <code>~/umbrel/app-data/clau-id/data</code>, and reload this page to choose a new one.</p></details>`}
+    ${first ? '' : `<details class="remove"><summary>Forgot it?</summary>
+      <p class="note">It can’t be recovered or reset. To start over, uninstall Clau from your Umbrel and install it again.
+        That deletes the Nostr key kept here, so do it only if you have your nsec saved.</p>
+      <p class="note">Then use the same sign-in address, so your passkeys and records keep working, import your nsec,
+        and connect your Nostr apps again.</p></details>`}
   </section>`;
   const password = document.getElementById('login-password');
   password.focus();
@@ -541,6 +549,58 @@ async function showLogin(message = '') {
   };
 }
 
+// Logged in, but the Nostr key isn't encrypted yet (coming from an older
+// version): save the nsec first, since the password can't be recovered
+async function showProtect({hasKey, weak}) {
+  document.title = 'Clau';
+  const {nsec} = hasKey ? await api('POST', '/api/nostr/key/export') : {};
+  app.innerHTML = `<section class="panel login-panel">
+    <h1>${hasKey ? 'Encrypt your Nostr key' : 'Choose a longer password'}</h1>
+    <p>Clau’s password now also encrypts your Nostr key, so a copy of the Umbrel’s files isn’t enough to steal it.</p>
+    <ul>
+      <li><strong>The password can’t be recovered or reset.</strong> If you forget it, only your nsec brings your Nostr identity back.</li>
+      <li>After Clau or the Umbrel restarts, your Nostr apps can’t sign until you log in here. Signing in to sites keeps working.</li>
+    </ul>
+    <form id="protect" class="stack" novalidate>
+      <input type="text" name="username" autocomplete="username" value="Clau" hidden>
+      ${hasKey ? `<div class="record"><div class="record-row"><span class="label">nsec</span><code class="value">${esc(nsec)}</code>
+          <button type="button" class="copy" data-copy="${esc(nsec)}">Copy</button></div></div>
+        <p class="note">Save it outside this Umbrel, ideally in your password manager. Anyone who has it can post as you.</p>
+        <label class="tick"><input type="checkbox" id="protect-saved"> I’ve saved my nsec</label>` : ''}
+      <label for="protect-now">${weak ? 'Current password' : 'Your password, once more'}</label>
+      <input id="protect-now" type="password" autocomplete="current-password">
+      ${weak ? `<label for="protect-new">New password</label>
+        <span class="hint">Yours is too short to encrypt with. At least 12 characters: four or five random words work well.</span>
+        <input id="protect-new" type="password" autocomplete="new-password">
+        <label for="protect-again">New password again</label><input id="protect-again" type="password" autocomplete="new-password">` : ''}
+      <div class="actions"><button type="submit" class="primary">${hasKey ? 'Encrypt the key' : 'Save and continue'}</button></div>
+    </form>
+    <div id="protect-error"></div>
+  </section>`;
+  bindCopy(app);
+  document.getElementById('protect').onsubmit = async event => {
+    event.preventDefault();
+    const value = id => document.getElementById(id).value;
+    const button = event.target.querySelector('[type="submit"]');
+    const error = document.getElementById('protect-error');
+    button.disabled = true;
+    error.innerHTML = '';
+    try {
+      if (hasKey && !document.getElementById('protect-saved').checked) throw new Error('Save your nsec first, then tick the box.');
+      if (weak && value('protect-new') !== value('protect-again')) throw new Error('The two new passwords are different.');
+      const password = value('protect-now');
+      const result = await api('POST', '/api/login/change', {password, newPassword: weak ? value('protect-new') : password});
+      session.set(result.session);
+    } catch (e) {
+      button.disabled = false;
+      error.innerHTML = `<p class="error">${esc(e.message)}</p>`;
+      return;
+    }
+    app.innerHTML = '<p class="muted login-panel">Loading…</p>';
+    await start().then(() => toast('Your Nostr key is encrypted.')).catch(e => showLogin(e.message));
+  };
+}
+
 document.getElementById('logout').onclick = async () => {
   await api('POST', '/api/logout').catch(() => {});
   setMenu(false);
@@ -551,6 +611,8 @@ function passwordPanel() {
   return `<section class="panel">
     <h2>Clau’s password</h2>
     <p>Asked for when you open this page, and after half an hour without using it. Your sign-in pages don’t ask for it: they use your passkeys.</p>
+    <p>It also encrypts your Nostr key. After Clau or the Umbrel restarts, your Nostr apps can’t sign until you log in here.
+      <strong>It can’t be recovered:</strong> keep it in your password manager, and your nsec too.</p>
     <form id="password" class="stack" novalidate>
       <input type="text" name="username" autocomplete="username" value="Clau" hidden>
       <label for="password-now">Current password</label>
@@ -730,6 +792,9 @@ window.addEventListener('hashchange', async () => {
 // After logging in, or on loading the page with a session
 async function start() {
   try {
+    const status = await api('GET', '/api/login');
+    if (!status.loggedIn) return showLogin('You were logged out. Enter the password to go on.');
+    if (status.unprotected) return await showProtect(status.unprotected);
     [settings, nostrState] = await Promise.all([api('GET', '/api/settings'), api('GET', '/api/nostr').catch(() => null)]);
     // New install: start with the address
     if (!settings.hostname && !location.hash) history.replaceState(null, '', '#/settings');
