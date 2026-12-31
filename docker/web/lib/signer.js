@@ -346,7 +346,11 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       const pk = pubkey();
       return {
         hasKey: !!pk, pubkey: pk, npub: pk ? nostr.npub(pk) : '', names: store.names, name: store.names[0] || '', relays: store.relays,
-        relayStatus: pool.status(),
+        // Relays outside your list are kept for the apps connected through them
+        relayStatus: pool.status().map(r => ({
+          ...r, listed: store.relays.includes(r.url),
+          usedBy: Object.entries(store.connections).filter(([, c]) => (c.relays || []).includes(r.url)).map(([client]) => client),
+        })),
         connections: Object.entries(store.connections).map(([client, c]) => ({pubkey: client, ...c})),
         activity,
         defaultRelays: DEFAULT_RELAYS,
@@ -427,6 +431,16 @@ function createSigner({dataDir, origin, verifyPasskey, log = console}) {
       if (clean) c.label = clean;
       else delete c.label;
       save();
+    },
+    // Stop using a relay that isn't in your list any more, though apps were
+    // connected through it. They stay approved, on the relays that are left.
+    dropRelay(url) {
+      if (store.relays.includes(url)) throw new Error('That relay is in your list: remove it there and save.');
+      const apps = Object.values(store.connections).filter(c => (c.relays || []).includes(url));
+      if (!apps.length) throw new Error('Clau doesn’t use that relay any more.');
+      for (const c of apps) c.relays = c.relays.filter(r => r !== url);
+      save();
+      syncRelays();
     },
     removeConnection(client) {
       delete store.connections[String(client)];

@@ -238,6 +238,39 @@ test('importing a key replaces the old one and disconnects every app', () => {
   assert.equal(signer.status().pubkey, nostr.publicKey(Buffer.from('67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa', 'hex')).toString('hex'));
 });
 
+test('a relay removed from the list stays for the apps connected through it, until dropped', async () => {
+  const other = await startRelay();
+  try {
+    const approval = signer.newApproval({type: 'link'});
+    const secret = new URL((await signer.approve(approval.id, 'good')).bunker.replace('bunker://', 'https://')).searchParams.get('secret');
+    const app = await client();
+    assert.equal((await app.request('connect', [signer.status().pubkey, secret])).result, 'ack');
+    const state = url => signer.status().relayStatus.find(r => r.url === url);
+    assert.equal(state(relay.url).listed, true);
+    assert.ok(state(relay.url).usedBy.includes(app.pk));
+    assert.throws(() => signer.dropRelay(relay.url), /in your list/);
+
+    signer.configure({relays: [other.url]});
+    assert.equal(state(relay.url).listed, false);
+    assert.deepEqual([state(other.url).listed, state(other.url).usedBy], [true, []]);
+    assert.ok((await app.request('get_public_key')).result, 'the app still gets answers through it');
+
+    signer.dropRelay(relay.url);
+    assert.equal(state(relay.url), undefined);
+    assert.throws(() => signer.dropRelay(relay.url), /doesn’t use/);
+    const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'nostr.json'), 'utf8'));
+    assert.deepEqual(saved.connections[app.pk].relays, []);
+
+    // Still approved: back on a relay they share, it works without a new link
+    signer.configure({relays: [relay.url]});
+    assert.ok((await app.request('get_public_key')).result);
+    app.close();
+  } finally {
+    signer.configure({relays: [relay.url]});
+    await other.close();
+  }
+});
+
 test('connected apps can be renamed, and the label shows in the activity', async () => {
   const approval = signer.newApproval({type: 'link'});
   const secret = new URL((await signer.approve(approval.id, 'good')).bunker.replace('bunker://', 'https://')).searchParams.get('secret');

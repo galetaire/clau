@@ -353,6 +353,10 @@ const adminRoutes = {
     return nostrView();
   }),
   'POST /api/nostr/key/export': () => ({nsec: signer.exportKey()}),
+  'POST /api/nostr/relays/drop': plain(async body => {
+    signer.dropRelay(String(body.url || ''));
+    return nostrView();
+  }),
   'POST /api/nostr/connections/rename': plain(async body => {
     signer.renameConnection(String(body.pubkey || ''), body.label);
     return nostrView();

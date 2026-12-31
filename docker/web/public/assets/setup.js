@@ -299,6 +299,12 @@ const relaysPill = n => {
   return statusPill(open === n.relayStatus.length && open ? 'ok' : open ? 'warn' : 'fail', `${open} of ${n.relayStatus.length} relays connected`);
 };
 
+// The apps connected through a relay, by the names shown on this page
+const relayApps = (n, relay) => relay.usedBy.map(pubkey => {
+  const c = n.connections.find(x => x.pubkey === pubkey);
+  return (c && (c.label || c.name)) || `Unnamed app (${shortKey(pubkey)})`;
+});
+
 function nostrPage(n) {
   const head = pageHead('Nostr', 'Clau keeps your Nostr key and signs for the Nostr apps you approve with your passkey (NIP-46, a “bunker”). The key never leaves this Umbrel.');
   if (!settings.hostname) return head + needsAddress();
@@ -324,7 +330,9 @@ function nostrPage(n) {
       </form>
       ${n.relayStatus.length ? `<ul class="relays">${n.relayStatus.map(relay => `<li><code>${esc(relay.url)}</code>
         ${relay.status === 'open' ? statusPill('ok', 'Connected') : relay.status === 'connecting' ? statusPill('todo', 'Connecting')
-          : statusPill('warn', 'Retrying')}${relay.error ? ` <span class="note">${esc(relay.error)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+          : statusPill('warn', 'Retrying')}${relay.error ? ` <span class="note">${esc(relay.error)}</span>` : ''}
+        ${relay.listed ? '' : `<span class="note">Not in your list. Kept for ${esc(relayApps(n, relay).join(', '))}, connected through it.</span>
+          <button type="button" data-drop-relay="${esc(relay.url)}">Stop using it</button>`}</li>`).join('')}</ul>` : ''}
     </section>
 
     <section class="panel">
@@ -421,6 +429,13 @@ function bindNostr() {
       nostrAction(() => api('PUT', '/api/nostr', {
         relays: document.getElementById('nostr-relays').value.split(/\s+/).filter(Boolean),
       }), 'Saved.');
+    };
+  }
+  for (const button of panel.querySelectorAll('[data-drop-relay]')) {
+    button.onclick = () => {
+      const relay = nostrState.relayStatus.find(r => r.url === button.dataset.dropRelay);
+      if (!confirm(`Stop using ${relay.url}? It’s kept for: ${relayApps(nostrState, relay).join(', ')}. An app that knows none of your other relays stops working until you connect it again with a new link.`)) return;
+      nostrAction(() => api('POST', '/api/nostr/relays/drop', {url: relay.url}), 'Relay dropped.');
     };
   }
   const addName = document.getElementById('nostr-add-name');

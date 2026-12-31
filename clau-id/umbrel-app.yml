@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.9.0"
+version: "0.9.1"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -39,18 +39,12 @@ gallery:
   - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/2.png
   - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/3.png
 releaseNotes: >-
-  Clau's password now also encrypts your Nostr key, so a copy of the Umbrel's
-  files or of a new backup isn't enough to steal it. The next time you log in,
-  Clau asks you to save your nsec first, and to choose a longer password if
-  yours has fewer than 12 characters.
+  The Nostr page now explains why Clau still connects to a relay you removed
+  from your list: it names the apps that were connected through it, and lets
+  you stop using it.
 
 
-  The password can't be recovered or reset any more. If you forget it, you
-  start over by reinstalling Clau and importing your nsec.
-
-
-  After Clau or the Umbrel restarts, updates included, log in to Clau once so
-  your Nostr apps can sign again. Signing in to sites keeps working without it.
+  After this update, log in to Clau once so your Nostr apps can sign again.
 
 dependencies: []
 path: ""

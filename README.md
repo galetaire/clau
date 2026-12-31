@@ -139,7 +139,10 @@ checked against your name's `_auth` records like any other sign-in.
 Clau's relays default to `wss://relay.primal.net`, `wss://nos.lol` and
 `wss://bitcoiner.social`; change them on the Nostr page.
 Apps that connect with their own `nostrconnect://` link are also answered on
-the relays they name.
+the relays they name. A relay you remove from the list stays connected while an
+app was connected through it: the Nostr page names those apps and lets you stop
+using the relay. An app that knows none of your other relays then needs a new
+link.
 
 ## Security
 
