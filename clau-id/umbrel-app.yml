@@ -34,7 +34,10 @@ submitter: galetaire
 submission: https://github.com/galetaire/clau
 repo: https://github.com/galetaire/clau
 support: https://github.com/galetaire/clau/issues
-gallery: []
+gallery:
+  - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/1.png
+  - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/2.png
+  - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/3.png
 releaseNotes: >-
   Clau's password now also encrypts your Nostr key, so a copy of the Umbrel's
   files or of a new backup isn't enough to steal it. The next time you log in,
