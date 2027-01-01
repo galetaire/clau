@@ -4,7 +4,7 @@ name: Clau
 tagline: Sign in with your Handshake name, using a passkey
 icon: https://raw.githubusercontent.com/galetaire/clau/main/clau-id/clau.svg
 category: networking
-version: "0.9.1"
+version: "0.9.2"
 port: 4749
 description: >-
   Clau is your own Handshake ID manager. Sites that support Login with
@@ -39,9 +39,9 @@ gallery:
   - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/2.png
   - https://raw.githubusercontent.com/galetaire/clau/main/clau-id/gallery/3.png
 releaseNotes: >-
-  The Nostr page now explains why Clau still connects to a relay you removed
-  from your list: it names the apps that were connected through it, and lets
-  you stop using it.
+  The Nostr page's check of your name's record now reads a key written as an
+  npub, as well as in hex. The record it shows you to publish stays in hex for
+  now, so apps that haven't been updated can still read it.
 
 
   After this update, log in to Clau once so your Nostr apps can sign again.
