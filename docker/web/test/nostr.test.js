@@ -110,6 +110,18 @@ test('NIP-04 round trip, both ways', () => {
   assert.equal(nostr.nip04Decrypt(b, nostr.publicKey(a).toString('hex'), payload), 'secret ünïcode');
 });
 
+test('the key in a _nostr record, as npub or hex', () => {
+  const hex = '42a819c635a6b6ea09e62dff3cc78bdf08b4d00a4b037893e0acd569f6f68978';
+  const npub = 'npub1g25pn33456mw5z0x9hlne3utmuytf5q2fvph3ylq4n2knahk39uq6er745';
+  assert.equal(nostr.recordKey(`v=nostr1;pk=${hex};relays=wss://nos.lol`), hex);
+  assert.equal(nostr.recordKey(`v=nostr1;pk=${npub};inbox=wss://nos.lol`), hex);
+  assert.equal(nostr.recordKey(`v=nostr1; PK=${npub.toUpperCase()}`), hex);
+  assert.equal(nostr.recordKey(`v=nostr1;pk=${npub.replace('g25p', 'g25q')}`), null);
+  assert.equal(nostr.recordKey(`v=nostr1;pk=${nostr.nsec(hex)}`), null);
+  assert.equal(nostr.recordKey(`v=nostr2;pk=${npub}`), null);
+  assert.equal(nostr.recordKey('v=nostr1;'), null);
+});
+
 test('npub and nsec', () => {
   // NIP-19's example
   const pk = '3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d';

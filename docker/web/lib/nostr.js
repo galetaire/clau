@@ -344,6 +344,12 @@ function bech32Decode(hrp, text) {
 }
 
 const npub = hex => bech32Encode('npub', hex);
+// The key in a _nostr record's TXT value (pk=, an npub or hex), as hex, or null
+function recordKey(value) {
+  if (!/^\s*v=nostr1\s*;/.test(value)) return null;
+  const pk = ((/(?:^|;)\s*pk=([^;\s]*)/i.exec(value) || [])[1] || '').toLowerCase();
+  return /^[0-9a-f]{64}$/.test(pk) ? pk : bech32Decode('npub', pk);
+}
 const nsec = hex => bech32Encode('nsec', hex);
 
 module.exports = {
@@ -351,5 +357,5 @@ module.exports = {
   finalizeEvent, verifyEvent, checkTemplate, eventHash,
   conversationKey, messageKeys, paddedLength, nip44Encrypt, nip44Decrypt,
   nip04Encrypt, nip04Decrypt,
-  bech32Encode, bech32Decode, npub, nsec,
+  bech32Encode, bech32Decode, npub, nsec, recordKey,
 };

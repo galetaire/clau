@@ -13,6 +13,7 @@ const path = require('path');
 const auth = require('./lib/auth');
 const dns = require('./lib/dns');
 const {createLogin} = require('./lib/login');
+const {recordKey} = require('./lib/nostr');
 const settings = require('./lib/settings');
 const {createSigner} = require('./lib/signer');
 const {isTrustedSource} = require('./lib/source');
@@ -139,8 +140,8 @@ async function nostrView() {
     const record = {name, owner, relativeOwner: '_nostr', value: `v=nostr1;pk=${status.pubkey}`};
     try {
       const response = await dns.query(settings.load().resolver, owner, 'TXT');
-      const keys = response.answers.map(a => a.value).filter(v => /^\s*v=nostr1\s*;/.test(v))
-        .map(v => (/(?:^|;)\s*pk=([0-9a-f]{64})/i.exec(v) || [])[1]).filter(Boolean).map(k => k.toLowerCase());
+      // The same key as npub and as hex is one key
+      const keys = [...new Set(response.answers.map(a => recordKey(a.value)).filter(Boolean))];
       Object.assign(record, {found: keys, status: !keys.length ? 'missing' : keys.length === 1 && keys[0] === status.pubkey ? 'ok' : 'other'});
     } catch (e) {
       record.error = e.message;
